@@ -126,7 +126,7 @@ ${BOOK}
 
 read에는 아이가 쓴 최종 답을 읽은 그대로 짧게 적는다. 읽을 수 없거나 못 찾았으면 빈 문자열로 둔다.
 miss에는 서술형 항목이 wrong일 때만 무엇이 모자란지 짧게 적는다. 예: "안 씀", "고른 까닭이 없음". 그 밖에는 빈 문자열로 둔다.
-read와 miss는 아이에게 보이므로 정답이나 힌트를 적지 않는다.
+read와 miss는 아이에게 보인다. 아이는 틀린 문제를 다시 풀어야 하므로 정답이나 힌트, 맞는 답과 비교한 말을 절대 적지 않는다. read에는 틀린 답도 아이가 쓴 그대로만 적는다.
 모든 항목을 하나씩 빠짐없이 results에 넣는다.`;
 
   function describe(x) {
@@ -159,7 +159,14 @@ read와 miss는 아이에게 보이므로 정답이나 힌트를 적지 않는�
       const none = { id: x.id, read: '', miss: '' };
       if (!mine.length) return { ...none, verdict: 'not_found' };
       if (mine.some(r => r.verdict !== mine[0].verdict)) return { ...none, verdict: 'unreadable' };
-      return { id: x.id, verdict: mine[0].verdict, read: String(mine[0].read || '').slice(0, x.essay ? 300 : 80), miss: x.essay ? String(mine[0].miss || '').slice(0, 80) : '' };
+      const r = { id: x.id, verdict: mine[0].verdict, read: String(mine[0].read || '').slice(0, x.essay ? 300 : 80), miss: x.essay ? String(mine[0].miss || '').slice(0, 80) : '' };
+      // 틀린 문제에 정답이 섞여 나오면 화면에 싣지 않는다.
+      if (r.verdict === 'wrong') {
+        const flat = s => s.replace(/\s+/g, ''), a = flat(x.a);
+        if (/정답|맞는\s*답|답지/.test(r.read) || flat(r.read) === a) r.read = '';
+        if (/정답|답지/.test(r.miss) || flat(r.miss).includes(a) || leaks(r.miss, x)) r.miss = '풀이와 답을 다시 살펴봐요';
+      }
+      return r;
     });
   }
 

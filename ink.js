@@ -1,10 +1,10 @@
 // 문제지 위의 필기. 쪽마다 이 기기에 저장하고, 채점에는 쓰지 않는다.
 const Ink = (() => {
-  const TOOLS = { pen: '펜', hi: '형광펜', erase: '지우개' };
-  const LOOK = { pen: { w: 5, c: '#16243a' }, hi: { w: 34, c: 'rgba(255,214,10,.45)' } };
+  const TOOLS = { hi: '형광펜', erase: '지우개' };
+  const LOOK = { pen: { w: 5, c: '#16243a' }, hi: { w: 34, c: 'rgba(255,45,45,.38)' } };  // pen은 전에 쓴 필기를 보여 줄 때만 쓴다
   const REACH = 16;          // 지우개가 닿는 거리(문제지 그림 기준)
   const pages = new Map();   // 저장 이름 → 획 목록. 획: { t: 도구, p: [x, y, x, y, ...] }
-  let on = false, tool = 'pen';
+  let on = false, tool = 'hi';
   let penOnly = false;       // 터치펜을 한 번이라도 알아보면 손가락은 화면을 넘기는 데만 쓴다
   let undo = [], cur = null, frame = 0;
 
