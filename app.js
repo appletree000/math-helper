@@ -28,8 +28,8 @@ const Store = (() => {
   };
 })();
 
-// books: 문제집들, log: 항목별 시도(지난 회차 포함), past: 지난 회차까지의 시도 수, plan: 부모님이 정한 분량(문제집별), hints: 준 힌트(항목별)
-const S = { books: [], log: {}, past: {}, plan: {}, hints: {}, key: '', pin: '' };
+// books: 문제집들, log: 항목별 시도(지난 회차 포함), past: 지난 회차까지의 시도 수, read: 읽은 개념 쪽, plan: 부모님이 정한 분량(문제집별), hints: 준 힌트(항목별)
+const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, key: '', pin: '' };
 let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], frames: null, error: null, folds: {} };
 
 const save = (...ks) => Promise.all(ks.map(k => Store.set(k, S[k])));
@@ -64,6 +64,9 @@ const forAi = x => ({
 const bookKey = b => b.problems[0].id;
 const pagesOf = b => [...new Set(b.problems.map(p => p.page))];
 const label = (b, id) => b.pages[id].label;
+// 문제 앞에서 읽을 개념 쪽. 바로 뒤 문제 쪽에 붙어 다닌다.
+const readsOf = (b, id) => (b.pages[id].reads || []).filter(r => b.pages[r]);
+const spanOf = (b, ids) => { const all = ids.flatMap(id => [...readsOf(b, id), id]); return all.length > 1 ? `${label(b, all[0]).replace('쪽', '')}~${label(b, all[all.length - 1])}` : all.length ? label(b, all[0]) : ''; };
 const planOf = b => S.plan[bookKey(b)] || {};
 
 function startsOf(b) {
@@ -92,11 +95,11 @@ function sets() {
   return S.books.flatMap(b => groupsOf(b).map(g => {
     const ps = [...g.base, ...g.extra], nos = ps.map(p => p.no), twice = new Set(nos).size < nos.length;
     const basePages = g.pages.filter(id => g.base.some(p => p.page === id));
-    const span = basePages.length > 1 ? `${label(b, basePages[0]).replace('쪽', '')}~${label(b, basePages[basePages.length - 1])}` : basePages.length ? label(b, basePages[0]) : '';
-    return { id: bookKey(b) + '/' + g.start, start: g.start, book: b, twice, basePages, extra: g.extra,
+    const span = spanOf(b, basePages), reads = basePages.flatMap(id => readsOf(b, id));
+    return { reads, id: bookKey(b) + '/' + g.start, start: g.start, book: b, twice, basePages, extra: g.extra,
       range: [span, ...g.extra.map(p => `${label(b, p.page)} ${p.no}번`)].filter(Boolean).join(' + '),
-      title: [...new Set(ps.map(p => p.title))].join(', '),
-      pages: [...new Set(ps.map(p => p.page))],
+      title: [...new Set([...reads.map(id => b.pages[id].title), ...ps.map(p => p.title)])].join(', '),
+      pages: [...new Set(ps.map(p => p.page))].flatMap(id => basePages.includes(id) ? [...readsOf(b, id), id] : [id]),
       problems: ps.map(p => ({ ...p, pageLabel: label(b, p.page), name: twice ? `${label(b, p.page)} ${p.no}` : p.no })) };
   }));
 }
@@ -108,6 +111,9 @@ function currentBook() {
   return recent;
 }
 const currentSet = () => sets().find(s => s.id === view.set);
+const readKey = (s, id) => bookKey(s.book) + '/' + id;
+const toRead = s => begun(s) ? [] : s.reads.filter(id => !S.read[readKey(s, id)]);
+const howMuch = s => `${s.reads.length ? '개념 읽기와 ' : ''}${s.problems.length}문제`;
 
 /* ---------- 힌트를 쓸 수 있는지 ---------- */
 const hintUsed = s => allItems(s).find(x => S.hints[x.id]);
@@ -162,7 +168,7 @@ function marksOf(p) {
 
 function pageView(set, id) {
   const pg = set.book.pages[id], ps = set.book.problems.filter(p => p.page === id);
-  return `<figure><img src="${esc(pg.img)}" width="${+pg.w}" height="${+pg.h}" alt="${esc(pg.label)} 문제">
+  return `<figure data-page="${esc(id)}"><img src="${esc(pg.img)}" width="${+pg.w}" height="${+pg.h}" alt="${esc(pg.label)}">
     ${Ink.canvas(`ink-${bookKey(set.book)}-${id}`, pg.w, pg.h)}
     <svg viewBox="0 0 ${+pg.w} ${+pg.h}" aria-hidden="true">${ps.map(marksOf).join('')}</svg></figure>`;
 }
@@ -193,9 +199,11 @@ function guide(set) {
   if (!left.length) {
     const out = allItems(set).filter(isOut).length, next = nextSet(set.book);
     return (out ? `<h2>이번 분량 끝!</h2><p>${out}개는 부모님과 함께 봐요.</p>` : '<h2>모두 맞았어요!</h2><p>이번 분량을 끝냈어요.</p>')
-      + (next ? `<button class="main" data-open="${esc(next.id)}">다음 분량 하기</button><p>다음은 ${esc(next.range)}, ${next.problems.length}문제예요.</p>` : '')
+      + (next ? `<button class="main" data-open="${esc(next.id)}">다음 분량 하기</button><p>다음은 ${esc(next.range)}, ${howMuch(next)}예요.</p>` : '')
       + '<button class="sub" data-act="again">이 분량 다시 풀기</button>';
   }
+  const books = toRead(set);
+  if (books.length) return `<h2>먼저 개념을 읽어요</h2><p>${esc(books.map(id => label(set.book, id)).join(', '))}을 천천히 읽어요. 중요한 곳은 필기하기를 눌러 표시해도 돼요.</p><button class="main" data-act="read">다 읽었어요</button>`;
   if (!begun(set)) return `<h2>연습장에 ${set.problems.length}문제를 풀어요</h2><p>${esc(set.range)}이에요. ${num}를 꼭 쓰고, (1), (2)가 있으면 그것도 써요. 다 풀면 글씨가 잘 보이게 사진을 찍어요.</p>`;
   if (!again.length) return `<h2>다시 찍을 문제</h2><p class="list">${names(first)}</p><p>아직 채점되지 않았어요.</p>`;
   const hintable = left.filter(x => canHint(set, x));
@@ -214,7 +222,7 @@ function dropShots(i) {
 }
 
 function setScreen(set) {
-  const left = openItems(set).length;
+  const left = toRead(set).length ? 0 : openItems(set).length;  // 개념을 읽기 전에는 찍기 단추를 숨긴다
   const actions = view.busy
     ? `<div class="busy" role="status"><span></span><p>${esc(view.busy)}</p></div>`
     : `${view.error ? `<p class="err" role="alert">${esc(view.error)}</p>` : ''}${left && view.shots.length ? shotsView() : left ? `
@@ -238,9 +246,9 @@ function homeScreen() {
   const where = s ? `${s.book.title} ${s.range}` : '';
   let hero;
   if (!s) hero = '<h1>문제집을 다 풀었어요</h1><p>다시 풀고 싶으면 아래에서 분량을 골라요.</p>';
-  else if (finished && !begun(s)) hero = `<h1>오늘 ${finished === 1 ? '분량을' : `${finished}번 분량을`} 끝냈어요</h1><p>더 하고 싶으면 다음 분량을 바로 할 수 있어요. 다음은 ${esc(where)}, ${s.problems.length}문제예요.</p>
+  else if (finished && !begun(s)) hero = `<h1>오늘 ${finished === 1 ? '분량을' : `${finished}번 분량을`} 끝냈어요</h1><p>더 하고 싶으면 다음 분량을 바로 할 수 있어요. 다음은 ${esc(where)}, ${howMuch(s)}예요.</p>
       <button class="main" data-open="${esc(s.id)}">다음 분량 하기</button>`;
-  else hero = `<h1>${finished ? '이번은' : '오늘은'} ${esc(s.range)}</h1><p>${esc(s.book.title)} · ${begun(s) ? `${s.problems.filter(p => itemsOf(p).some(isOpen)).length}문제 남았어요` : `${s.problems.length}문제`}</p>
+  else hero = `<h1>${finished ? '이번은' : '오늘은'} ${esc(s.range)}</h1><p>${esc(s.book.title)} · ${begun(s) ? `${s.problems.filter(p => itemsOf(p).some(isOpen)).length}문제 남았어요` : howMuch(s)}</p>
       <button class="main" data-open="${esc(s.id)}">${begun(s) ? '이어서 하기' : '시작하기'}</button>`;
   const books = S.books.map(b => {
     const mine = all.filter(x => x.book === b), next = mine.find(x => !isDone(x)), id = 'b:' + bookKey(b);
@@ -259,8 +267,9 @@ function homeScreen() {
 function planView(b, i) {
   const mine = sets().filter(s => s.book === b), starts = startsOf(b), essays = b.problems.filter(p => p.essay), moved = planOf(b).essays || {};
   const count = id => b.problems.filter(p => p.page === id).length;
+  const name = id => spanOf(b, [id]);
   const rows = mine.map((s, n) => `<li><small>${n + 1}회 · ${s.problems.length}문제${isDone(s) ? ' · 끝' : ''}</small><div>${
-    s.basePages.map(id => `<button data-cut="${esc(id)}" data-book="${i}" class="${starts.has(id) ? 'first' : ''}" aria-label="${esc(label(b, id))}${starts.has(id) ? ', 분량의 첫 쪽' : '부터 새 분량'}">${esc(label(b, id))}</button>`).join('')}${
+    s.basePages.map(id => `<button data-cut="${esc(id)}" data-book="${i}" class="${starts.has(id) ? 'first' : ''}" aria-label="${esc(name(id))}${starts.has(id) ? ', 분량의 첫 쪽' : '부터 새 분량'}">${esc(name(id))}</button>`).join('')}${
     s.extra.map(p => `<span>서술형 ${esc(label(b, p.page))} ${esc(p.no)}번</span>`).join('')}</div></li>`).join('');
   const pick = p => {
     const own = groupsOf({ ...b }).find(g => g.pages.includes(p.page))?.start, now = moved[p.id] || '';
@@ -269,7 +278,7 @@ function planView(b, i) {
   };
   const fold = 'p:' + bookKey(b);
   return `<details class="plan" data-fold="${esc(fold)}" ${view.folds[fold] ?? S.books.length === 1 ? 'open' : ''}><summary><b>${esc(b.title)}</b><small>${mine.length}회</small></summary>
-    <form class="split" data-book="${i}"><label>한 번에 <input id="per${i}" type="number" inputmode="numeric" min="1" max="30" value="${mine[0].basePages.length || 1}" required> 쪽씩</label><button class="sub">나누기</button></form>
+    <form class="split" data-book="${i}"><label>한 번에 <input id="per${i}" type="number" inputmode="numeric" min="1" max="30" value="${mine[0].basePages.length + mine[0].reads.length || 1}" required> 쪽씩</label><button class="sub">나누기</button></form>
     <ol>${rows}</ol>
     ${essays.length ? `<p><b>서술형은 문항별로</b></p>${essays.map(pick).join('')}` : ''}</details>`;
 }
@@ -283,7 +292,7 @@ function parentPanel() {
     <h3>문제집</h3>
     <p>${S.books.length ? S.books.map(b => esc(b.title)).join('<br>') : '넣은 문제집이 없습니다.'}</p>
     <button class="sub" data-act="book">문제집 파일 넣기</button>
-    ${S.books.length ? `<h3>분량 정하기</h3><p>몇 쪽씩 나눌지 정하거나, 쪽을 직접 누르세요. 누른 쪽부터 새 분량이 시작되고, 파란 쪽을 다시 누르면 앞 분량과 합쳐집니다. 채점한 기록은 그대로 남습니다.</p>${S.books.map(planView).join('')}` : ''}
+    ${S.books.length ? `<h3>분량 정하기</h3><p>몇 쪽씩 나눌지 정하거나, 쪽을 직접 누르세요. 누른 쪽부터 새 분량이 시작되고, 파란 쪽을 다시 누르면 앞 분량과 합쳐집니다. 개념 쪽은 바로 뒤 문제 쪽과 늘 함께 나옵니다. 채점한 기록은 그대로 남습니다.</p>${S.books.map(planView).join('')}` : ''}
     <h3>기존 O, X와 다시 풀기</h3><p>문제집에 이미 있던 O, X는 그대로 두고 그다음 칸부터 표시합니다. 끝낸 분량을 열면 "이 분량 다시 풀기"가 있고, 다시 풀어도 표시가 이어집니다. 다섯 칸이 다 차면 옆에 칸을 덧붙입니다.</p>
     <h3>채점 고치기</h3><p>이 메뉴가 열린 동안 위 목록에서 분량을 열면, 문제마다 정답이 보이고 O, X와 힌트를 고칠 수 있습니다.</p>
   </section>`;
@@ -357,13 +366,16 @@ function validBook(b) {
 async function addBooks(files) {
   const added = [], bad = [];
   for (const file of files) {
-    let b, good = false;
-    try { b = JSON.parse(await file.text()); good = validBook(b); } catch (e) { /* 아래에서 안내 */ }
-    if (!good) { bad.push(file.name); continue; }
-    // 같은 문제집을 다시 넣으면 기록은 두고 내용만 바꾼다.
-    const at = S.books.findIndex(x => bookKey(x) === bookKey(b));
-    if (at >= 0) S.books[at] = b; else S.books.push(b);
-    added.push(b);
+    // 파일 하나에 문제집 하나가 있거나, 여러 문제집이 묶여 있다.
+    let list = [];
+    try { const data = JSON.parse(await file.text()); list = data?.kind === 'math-helper-books' ? data.books : [data]; } catch (e) { /* 아래에서 안내 */ }
+    if (!Array.isArray(list) || !list.length || !list.every(b => { try { return validBook(b); } catch (e) { return false; } })) { bad.push(file.name); continue; }
+    for (const b of list) {
+      // 같은 문제집을 다시 넣으면 기록은 두고 내용만 바꾼다.
+      const at = S.books.findIndex(x => bookKey(x) === bookKey(b));
+      if (at >= 0) S.books[at] = b; else S.books.push(b);
+      added.push(b);
+    }
   }
   if (added.length) {
     S.books.sort((a, b) => a.title.localeCompare(b.title, 'ko', { numeric: true }));
@@ -387,8 +399,9 @@ async function startAgain() {
     if (p.parts) S.past[p.id] = [...(S.past[p.id] || []), ...whole(p)];
     for (const x of itemsOf(p)) { S.past[x.id] = logOf(x).length; delete S.hints[x.id]; }
   }
+  for (const id of set.reads) delete S.read[readKey(set, id)];
   view.fresh = {}; view.notes = {};
-  await save('past', 'hints'); render(); await keepShots();
+  await save('past', 'read', 'hints'); render(); $('.paper').scrollTop = 0; await keepShots();
 }
 /* ---------- 채점과 힌트 ---------- */
 const MESSAGES = {
@@ -497,6 +510,16 @@ async function fixMark(id, how) {
   await save('log', 'hints'); render();
 }
 
+// 개념을 다 읽으면 첫 문제 쪽으로 옮겨 준다.
+async function doneReading() {
+  const set = currentSet();
+  if (!set) return;
+  for (const id of set.reads) S.read[readKey(set, id)] = Date.now();
+  await save('read'); render();
+  const first = set.pages.find(id => !set.reads.includes(id));
+  document.querySelector(`[data-page="${CSS.escape(first)}"]`)?.scrollIntoView();
+}
+
 /* ---------- 누르기 ---------- */
 document.addEventListener('click', async e => {
   const b = e.target.closest('button');
@@ -514,6 +537,7 @@ document.addEventListener('click', async e => {
     case 'pick': $('#pick').click(); break;
     case 'retry': gradeFiles(null); break;
     case 'again': startAgain(); break;
+    case 'read': doneReading(); break;
     case 'book': $('#book').click(); break;
     case 'parent': enterParent(); break;
     case 'leave': view.parent = false; render(); break;
@@ -541,7 +565,9 @@ document.addEventListener('submit', async e => {
   if (e.target.matches('.split')) {
     e.preventDefault();
     const b = S.books[e.target.dataset.book], n = Math.max(1, Math.floor(+e.target.querySelector('input').value) || 1);
-    return setPlan(b, { pages: pagesOf(b).filter((_, i) => i % n === 0) });
+    // 개념 쪽도 쪽수에 넣어 센다. 개념과 바로 뒤 문제는 떼지 않는다.
+    let sum = 0;
+    return setPlan(b, { pages: pagesOf(b).filter(id => { const w = 1 + readsOf(b, id).length, cut = !sum || sum + w > n; sum = cut ? w : sum + w; return cut; }) });
   }
   if (e.target.id !== 'keyform') return;
   e.preventDefault();
