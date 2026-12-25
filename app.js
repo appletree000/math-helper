@@ -28,9 +28,9 @@ const Store = (() => {
   };
 })();
 
-// books: 문제집들, log: 항목별 시도, plan: 부모님이 정한 분량(문제집별), hints: 준 힌트(항목별)
-const S = { books: [], log: {}, plan: {}, hints: {}, key: '', pin: '' };
-let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], frames: null, error: null };
+// books: 문제집들, log: 항목별 시도(지난 회차 포함), past: 지난 회차까지의 시도 수, plan: 부모님이 정한 분량(문제집별), hints: 준 힌트(항목별)
+const S = { books: [], log: {}, past: {}, plan: {}, hints: {}, key: '', pin: '' };
+let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], frames: null, error: null, folds: {} };
 
 const save = (...ks) => Promise.all(ks.map(k => Store.set(k, S[k])));
 const niceDate = at => { const d = new Date(at); return `${d.getMonth() + 1}월 ${d.getDate()}일`; };
@@ -39,7 +39,8 @@ const isToday = at => new Date(at).toDateString() === new Date().toDateString();
 /* ---------- 문제와 항목 ----------
    문제(p)는 번호 하나, 항목(x)은 O/X를 따로 받는 단위다. 하위 문제가 없으면 문제가 곧 항목이다. */
 const itemsOf = p => p.parts ? p.parts.map(t => ({ ...t, essay: p.essay, part: t.name })) : [p];
-const tries = x => S.log[x.id] || [];
+const logOf = x => S.log[x.id] || [];
+const tries = x => logOf(x).slice(S.past[x.id] || 0);  // 이번 회차에 푼 것
 const isRight = x => tries(x).some(t => t.r === 'O');
 const isOut = x => !isRight(x) && tries(x).length >= CELLS;
 const isOpen = x => !isRight(x) && !isOut(x);
@@ -55,7 +56,7 @@ const begun = s => allItems(s).some(x => tries(x).length);
 const forAi = x => ({
   id: x.id, essay: !!x.essay, a: x.a, note: x.note, keys: x.keys,
   label: `${x.p.pageLabel} ${x.p.no}번${x.part ? ' ' + x.part : ''}`,
-  q: x.part ? `${x.p.q} / 하위 문제: ${x.q}` : x.q,
+  q: x.p.q ? (x.part ? `${x.p.q} / 하위 문제: ${x.q}` : x.q) : '', aimg: x.aimg,
   wrongs: wrongs(x).map(t => t.read).filter(Boolean)
 });
 
@@ -99,7 +100,13 @@ function sets() {
       problems: ps.map(p => ({ ...p, pageLabel: label(b, p.page), name: twice ? `${label(b, p.page)} ${p.no}` : p.no })) };
   }));
 }
-const nextSet = () => sets().find(s => !isDone(s));
+const nextSet = b => sets().find(s => s.book === b && !isDone(s));
+const lastAt = b => Math.max(0, ...b.problems.flatMap(p => itemsOf(p).map(x => logOf(x).at(-1)?.at || 0)));
+// 가장 최근에 푼 문제집. 아직 푼 적이 없거나 다 풀었으면 남은 것 중 첫 문제집이다.
+function currentBook() {
+  const left = S.books.filter(b => nextSet(b)), recent = [...left].sort((a, b) => lastAt(b) - lastAt(a))[0];
+  return recent;
+}
 const currentSet = () => sets().find(s => s.id === view.set);
 
 /* ---------- 힌트를 쓸 수 있는지 ---------- */
@@ -107,22 +114,34 @@ const hintUsed = s => allItems(s).find(x => S.hints[x.id]);
 const canHint = (s, x) => isOpen(x) && wrongs(x).length >= HINT_AFTER && !hintUsed(s);
 
 /* ---------- 문제지 위의 칸과 O/X ---------- */
-const cellsOf = x => x.cells || Array.from({ length: CELLS }, (_, i) => [x.box[0] + PITCH * (i + 0.5), x.box[1]]);
+const pitchOf = x => +x.pitch || PITCH;
+const EXTRA = 40;  // 도장 다섯 칸이 다 차면 오른쪽에 덧붙이는 칸의 크기
+
+// i번째 표시의 자리와 크기. 도장 칸은 종이에 이미 있는 표시(prior) 다음부터 쓰고, 다 차면 덧붙인 칸에 쓴다.
+function spot(x, i) {
+  if (!x.cells) { const w = pitchOf(x); return [x.box[0] + w * (i + 0.5), x.box[1], w * 0.017]; }
+  const n = i + (x.prior || 0);
+  if (n < CELLS) return [...x.cells[n], 0.95];
+  const m = n - CELLS, [lx, ly] = x.cells[CELLS - 1];
+  // 하위 문제 칸이 오른쪽에 있으면 도장 위쪽에 붙인다.
+  return x.parts ? [x.cells[0][0] - 11 + EXTRA * m, x.cells[0][1] - 54, 0.62, true] : [lx + 54 + EXTRA * (m % CELLS), ly - 12 + EXTRA * Math.floor(m / CELLS), 0.62, true];
+}
 
 function grid(x) {
   if (x.cells) return '';
-  const [bx, by] = x.box, tag = x.tag ?? (x.part || '');
-  return `<g class="grid"><rect x="${+bx}" y="${by - PITCH / 2}" width="${PITCH * CELLS}" height="${PITCH}"/>
-    <path d="${Array.from({ length: CELLS - 1 }, (_, i) => `M${bx + PITCH * (i + 1)} ${by - PITCH / 2}v${PITCH}`).join('')}"/>
-    ${tag ? `<text x="${bx - 5}" y="${by + 7}">${esc(tag)}</text>` : ''}</g>`;
+  const [bx, by] = x.box, w = pitchOf(x), tag = x.tag ?? (x.part || '');
+  return `<g class="grid"><rect x="${+bx}" y="${by - w / 2}" width="${w * CELLS}" height="${w}"/>
+    <path d="${Array.from({ length: CELLS - 1 }, (_, i) => `M${bx + w * (i + 1)} ${by - w / 2}v${w}`).join('')}"/>
+    ${tag ? `<text x="${bx - 4}" y="${by + w * 0.24}" style="font-size:${Math.min(21, w * 0.78)}px">${esc(tag)}</text>` : ''}</g>`;
 }
 
 function mark(x, i, r, fresh) {
-  const [cx, cy] = cellsOf(x)[i], k = x.cells ? 1 : 0.58;
+  const [cx, cy, k, extra] = spot(x, i);
+  const cell = extra ? `<g class="grid"><rect x="${cx - EXTRA / 2}" y="${cy - EXTRA / 2}" width="${EXTRA}" height="${EXTRA}"/></g>` : '';
   const shape = r === 'O'
     ? '<path d="M4-23C-14-26-25-12-23 3-21 18-7 25 8 21 22 17 27 1 20-12 15-21 5-25-6-21"/>'
     : '<path d="M-19-20C-8-8 6 6 20 21M20-21C8-8-7 6-20 20"/>';
-  return `<g transform="translate(${+cx} ${+cy}) scale(${k})"><g${fresh ? ' class="pop"' : ''}>${shape}</g></g>`;
+  return cell + `<g transform="translate(${+cx} ${+cy}) scale(${k})"><g${fresh ? ' class="pop"' : ''}>${shape}</g></g>`;
 }
 
 // 하위 문제가 있는 번호의 도장 칸에는 전체 결과를 쓴다. 하위 문제가 모두 맞은 회차에 O가 된다.
@@ -133,11 +152,12 @@ function whole(p) {
 }
 
 function marksOf(p) {
-  const row = (x, rs, fresh) => rs.slice(0, CELLS).map((r, i, a) => mark(x, i, r, fresh && i === a.length - 1)).join('');
-  const own = x => row(x, tries(x).map(t => t.r), view.fresh[x.id]);
+  // 앱이 그린 작은 칸은 다섯 개뿐이라 넘치면 최근 다섯 번을 보여 준다.
+  const row = (x, rs, fresh) => (x.cells ? rs : rs.slice(-CELLS)).map((r, i, a) => mark(x, i, r, fresh && i === a.length - 1)).join('');
+  const own = x => row(x, logOf(x).map(t => t.r), view.fresh[x.id]);
   if (!p.parts) return grid(p) + own(p);
   const xs = itemsOf(p);
-  return (p.cells ? row(p, whole(p), xs.some(x => view.fresh[x.id])) : '') + xs.map(x => grid(x) + own(x)).join('');
+  return (p.cells ? row(p, [...(S.past[p.id] || []), ...whole(p)], xs.some(x => view.fresh[x.id])) : '') + xs.map(x => grid(x) + own(x)).join('');
 }
 
 function pageView(set, id) {
@@ -171,9 +191,10 @@ function guide(set) {
   const left = openItems(set), again = left.filter(x => tries(x).length), first = left.filter(x => !tries(x).length);
   const names = xs => xs.map(x => esc(x.name)).join(', '), num = set.twice ? '<strong>쪽수와 문제 번호</strong>' : '문제 번호';
   if (!left.length) {
-    const out = allItems(set).filter(isOut).length, next = nextSet();
+    const out = allItems(set).filter(isOut).length, next = nextSet(set.book);
     return (out ? `<h2>이번 분량 끝!</h2><p>${out}개는 부모님과 함께 봐요.</p>` : '<h2>모두 맞았어요!</h2><p>이번 분량을 끝냈어요.</p>')
-      + (next ? `<button class="main" data-open="${esc(next.id)}">다음 분량 하기</button><p>다음은 ${esc(next.range)}, ${next.problems.length}문제예요.</p>` : '');
+      + (next ? `<button class="main" data-open="${esc(next.id)}">다음 분량 하기</button><p>다음은 ${esc(next.range)}, ${next.problems.length}문제예요.</p>` : '')
+      + '<button class="sub" data-act="again">이 분량 다시 풀기</button>';
   }
   if (!begun(set)) return `<h2>연습장에 ${set.problems.length}문제를 풀어요</h2><p>${esc(set.range)}이에요. ${num}를 꼭 쓰고, (1), (2)가 있으면 그것도 써요. 다 풀면 글씨가 잘 보이게 사진을 찍어요.</p>`;
   if (!again.length) return `<h2>다시 찍을 문제</h2><p class="list">${names(first)}</p><p>아직 채점되지 않았어요.</p>`;
@@ -213,23 +234,27 @@ function setScreen(set) {
 function homeScreen() {
   if (!S.books.length) return `<div class="home"><div class="hero"><h1>수학 도우미</h1><p>아직 문제집이 없어요. 부모님이 부모님 메뉴에서 문제집 파일과 API 키를 넣어 주세요.</p>
     ${view.parent ? '' : '<button class="main" data-act="parent">부모님 메뉴</button>'}</div>${view.parent ? parentPanel() : ''}</div>`;
-  const all = sets(), s = nextSet(), finished = all.filter(x => isDone(x) && isToday(doneAt(x))).length;
+  const all = sets(), now = currentBook(), s = now && nextSet(now), finished = all.filter(x => isDone(x) && isToday(doneAt(x))).length;
+  const where = s ? `${s.book.title} ${s.range}` : '';
   let hero;
-  if (!s) hero = '<h1>문제집을 다 풀었어요</h1><p>부모님께 다음 문제집을 넣어 달라고 말해요.</p>';
-  else if (finished && !begun(s)) hero = `<h1>오늘 ${finished === 1 ? '분량을' : `${finished}번 분량을`} 끝냈어요</h1><p>더 하고 싶으면 다음 분량을 바로 할 수 있어요. 다음은 ${esc(s.range)}, ${s.problems.length}문제예요.</p>
+  if (!s) hero = '<h1>문제집을 다 풀었어요</h1><p>다시 풀고 싶으면 아래에서 분량을 골라요.</p>';
+  else if (finished && !begun(s)) hero = `<h1>오늘 ${finished === 1 ? '분량을' : `${finished}번 분량을`} 끝냈어요</h1><p>더 하고 싶으면 다음 분량을 바로 할 수 있어요. 다음은 ${esc(where)}, ${s.problems.length}문제예요.</p>
       <button class="main" data-open="${esc(s.id)}">다음 분량 하기</button>`;
-  else hero = `<h1>${finished ? '이번은' : '오늘은'} ${esc(s.range)}</h1><p>${esc(s.title)} · ${begun(s) ? `${s.problems.filter(p => itemsOf(p).some(isOpen)).length}문제 남았어요` : `${s.problems.length}문제`}</p>
+  else hero = `<h1>${finished ? '이번은' : '오늘은'} ${esc(s.range)}</h1><p>${esc(s.book.title)} · ${begun(s) ? `${s.problems.filter(p => itemsOf(p).some(isOpen)).length}문제 남았어요` : `${s.problems.length}문제`}</p>
       <button class="main" data-open="${esc(s.id)}">${begun(s) ? '이어서 하기' : '시작하기'}</button>`;
-  const list = all.map(x => {
-    const done = isDone(x), now = x.id === s?.id;
-    return `<li><button data-open="${esc(x.id)}" ${done || now || view.parent ? '' : 'disabled'}><b>${esc(x.range)}</b><span>${esc(x.title)}</span><em>${x.problems.filter(solved).length}/${x.problems.length}</em><small>${done ? `${niceDate(doneAt(x))} 끝` : now ? '할 차례' : '아직'}</small></button></li>`;
+  const books = S.books.map(b => {
+    const mine = all.filter(x => x.book === b), next = mine.find(x => !isDone(x)), id = 'b:' + bookKey(b);
+    const list = mine.map(x => {
+      const done = isDone(x), turn = x === next;
+      return `<li><button data-open="${esc(x.id)}" ${done || turn || view.parent ? '' : 'disabled'}><b>${esc(x.range)}</b><span>${esc(x.title)}</span><em>${x.problems.filter(solved).length}/${x.problems.length}</em><small>${done ? `${niceDate(doneAt(x))} 끝` : turn ? '할 차례' : '아직'}</small></button></li>`;
+    }).join('');
+    return `<details data-fold="${esc(id)}" ${view.folds[id] ?? (b === now || S.books.length === 1) ? 'open' : ''}><summary><b>${esc(b.title)}</b><small>${mine.filter(isDone).length}/${mine.length}회 끝</small></summary><ul class="sets">${list}</ul></details>`;
   }).join('');
   return `<div class="home"><div class="hero">${hero}</div>
-    <section><h2>${esc((s || all[all.length - 1]).book.title)}</h2><ul class="sets">${list}</ul>
+    <section><h2>문제집</h2>${books}
     <button class="link" data-act="${view.parent ? 'leave' : 'parent'}">${view.parent ? '부모님 메뉴 닫기' : '부모님 메뉴'}</button></section>
     ${view.parent ? parentPanel() : ''}</div>`;
 }
-
 /* ---------- 부모님 메뉴 ---------- */
 function planView(b, i) {
   const mine = sets().filter(s => s.book === b), starts = startsOf(b), essays = b.problems.filter(p => p.essay), moved = planOf(b).essays || {};
@@ -242,10 +267,11 @@ function planView(b, i) {
     const opts = [['', '그 쪽과 함께'], ['own', '따로 한 회로'], ...mine.map((s, n) => [s.start, `${n + 1}회에 넣기 (${s.basePages.map(id => label(b, id)).join(', ')})`]).filter(([v]) => !v.startsWith('own:') && v !== own)];
     return `<label class="pick">${esc(label(b, p.page))} ${esc(p.no)}번 <select id="essay-${esc(p.id)}" data-essay="${esc(p.id)}" data-book="${i}">${opts.map(([v, t]) => `<option value="${esc(v)}" ${v === now ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
   };
-  return `<div class="plan"><p><b>${esc(b.title)}</b></p>
+  const fold = 'p:' + bookKey(b);
+  return `<details class="plan" data-fold="${esc(fold)}" ${view.folds[fold] ?? S.books.length === 1 ? 'open' : ''}><summary><b>${esc(b.title)}</b><small>${mine.length}회</small></summary>
     <form class="split" data-book="${i}"><label>한 번에 <input id="per${i}" type="number" inputmode="numeric" min="1" max="30" value="${mine[0].basePages.length || 1}" required> 쪽씩</label><button class="sub">나누기</button></form>
     <ol>${rows}</ol>
-    ${essays.length ? `<p><b>서술형은 문항별로</b></p>${essays.map(pick).join('')}` : ''}</div>`;
+    ${essays.length ? `<p><b>서술형은 문항별로</b></p>${essays.map(pick).join('')}` : ''}</details>`;
 }
 
 function parentPanel() {
@@ -258,6 +284,7 @@ function parentPanel() {
     <p>${S.books.length ? S.books.map(b => esc(b.title)).join('<br>') : '넣은 문제집이 없습니다.'}</p>
     <button class="sub" data-act="book">문제집 파일 넣기</button>
     ${S.books.length ? `<h3>분량 정하기</h3><p>몇 쪽씩 나눌지 정하거나, 쪽을 직접 누르세요. 누른 쪽부터 새 분량이 시작되고, 파란 쪽을 다시 누르면 앞 분량과 합쳐집니다. 채점한 기록은 그대로 남습니다.</p>${S.books.map(planView).join('')}` : ''}
+    <h3>기존 O, X와 다시 풀기</h3><p>문제집에 이미 있던 O, X는 그대로 두고 그다음 칸부터 표시합니다. 끝낸 분량을 열면 "이 분량 다시 풀기"가 있고, 다시 풀어도 표시가 이어집니다. 다섯 칸이 다 차면 옆에 칸을 덧붙입니다.</p>
     <h3>채점 고치기</h3><p>이 메뉴가 열린 동안 위 목록에서 분량을 열면, 문제마다 정답이 보이고 O, X와 힌트를 고칠 수 있습니다.</p>
   </section>`;
 }
@@ -322,24 +349,47 @@ async function enterParent() {
 function validBook(b) {
   const xy = v => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite);
   const placed = x => x.cells ? x.cells.length === CELLS && x.cells.every(xy) : xy(x.box);
-  return b?.kind === 'math-helper-book' && b.version === 2 && b.title && b.problems?.length && b.problems.every(p =>
-    p.id && p.no && p.q && /^data:image\/(jpeg|png|webp);base64,/.test(b.pages[p.page]?.img || '') &&
+  return b?.kind === 'math-helper-book' && (b.version === 2 || b.version === 3) && b.title && b.problems?.length && b.problems.every(p =>
+    p.id && p.no && /^data:image\/(jpeg|png|webp);base64,/.test(b.pages[p.page]?.img || '') &&
     (p.parts ? (!p.cells || placed(p)) && p.parts.length && p.parts.every(x => x.id && x.name && x.a && placed(x)) : p.a && placed(p)));
 }
 
-async function addBook(file) {
-  let b, good = false;
-  try { b = JSON.parse(await file.text()); good = validBook(b); } catch (e) { /* 아래에서 안내 */ }
-  if (!good) return tell('문제집 파일이 아니거나 내용이 빠져 있습니다.');
-  // 같은 문제집을 다시 넣으면 기록은 두고 내용만 바꾼다.
-  const at = S.books.findIndex(x => bookKey(x) === bookKey(b));
-  if (at >= 0) S.books[at] = b; else S.books.push(b);
-  await save('books');
-  navigator.storage?.persist?.().catch(() => {});
+async function addBooks(files) {
+  const added = [], bad = [];
+  for (const file of files) {
+    let b, good = false;
+    try { b = JSON.parse(await file.text()); good = validBook(b); } catch (e) { /* 아래에서 안내 */ }
+    if (!good) { bad.push(file.name); continue; }
+    // 같은 문제집을 다시 넣으면 기록은 두고 내용만 바꾼다.
+    const at = S.books.findIndex(x => bookKey(x) === bookKey(b));
+    if (at >= 0) S.books[at] = b; else S.books.push(b);
+    added.push(b);
+  }
+  if (added.length) {
+    S.books.sort((a, b) => a.title.localeCompare(b.title, 'ko', { numeric: true }));
+    try { await save('books'); } catch (e) {
+      console.error(e); S.books = (await Store.get('books') || []).filter(validBook); render();
+      return tell('패드에 저장할 자리가 모자랍니다. 자리를 비우고 다시 넣어 주세요.');
+    }
+    navigator.storage?.persist?.().catch(() => {});
+  }
   render();
-  tell(`${b.title}\n${pagesOf(b).length}쪽, ${b.problems.length}문제를 넣었습니다.\n분량은 부모님 메뉴에서 정할 수 있습니다.`);
+  tell([...added.map(b => `${b.title}: ${pagesOf(b).length}쪽, ${b.problems.length}문제`), added.length ? '문제집을 넣었습니다. 분량은 부모님 메뉴에서 정할 수 있습니다.' : '',
+    bad.length ? `문제집 파일이 아니거나 내용이 빠져 있습니다: ${bad.join(', ')}` : ''].filter(Boolean).join('\n'));
 }
 
+// 끝낸 분량을 새 회차로 다시 푼다. 전에 받은 O, X는 남고 그다음 칸부터 이어진다.
+async function startAgain() {
+  const set = currentSet();
+  if (!set || view.busy || !isDone(set)) return;
+  if (!await ask(`<h2>${esc(set.range)} 다시 풀기</h2><p>처음부터 모두 다시 풀어요. 전에 받은 O, X는 남아 있고 그다음 칸부터 표시해요.</p><div><button class="link" value="no">아니요</button><button class="sub" value="ok">다시 풀기</button></div>`)) return;
+  for (const p of set.problems) {
+    if (p.parts) S.past[p.id] = [...(S.past[p.id] || []), ...whole(p)];
+    for (const x of itemsOf(p)) { S.past[x.id] = logOf(x).length; delete S.hints[x.id]; }
+  }
+  view.fresh = {}; view.notes = {};
+  await save('past', 'hints'); render(); await keepShots();
+}
 /* ---------- 채점과 힌트 ---------- */
 const MESSAGES = {
   key: 'API 키가 맞지 않아요. 부모님께 말해 주세요.',
@@ -373,6 +423,21 @@ async function work(job) {
 }
 const busy = text => { view.busy = text; render(); };
 
+// 문제를 읽을 수 있도록 문제집 쪽 그림과, 그림으로 답하는 문제의 정답 그림을 함께 보낸다.
+async function refsFor(set, items) {
+  const refs = [];
+  for (const id of new Set(items.map(x => x.p.page))) {
+    const pg = set.book.pages[id], im = new Image();
+    im.src = pg.img; await im.decode();
+    const c = document.createElement('canvas'), k = Math.min(1, 1100 / pg.w);
+    c.width = Math.round(pg.w * k); c.height = Math.round(pg.h * k);
+    c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+    refs.push({ text: `문제집 ${pg.label} 그림:`, url: c.toDataURL('image/jpeg', 0.8) });
+  }
+  for (const x of items) if (x.aimg) refs.push({ text: `[id: ${x.id}]의 정답 그림:`, url: x.aimg });
+  return refs;
+}
+
 function gradeFiles(files) {
   const set = currentSet(), items = set ? openItems(set) : [];
   if (!items.length) return;
@@ -385,7 +450,7 @@ function gradeFiles(files) {
       dropShots();
     }
     busy('채점하고 있어요. 1분쯤 걸려요');
-    const res = await Grader.grade(S.key, view.frames, items.map(forAi)), at = Date.now();
+    const res = await Grader.grade(S.key, view.frames, items.map(forAi), await refsFor(set, items)), at = Date.now();
     for (const r of res) {
       if (r.verdict === 'correct' || r.verdict === 'wrong') {
         S.log[r.id] = [...(S.log[r.id] || []), { r: r.verdict === 'correct' ? 'O' : 'X', read: r.read, miss: r.miss, at }];
@@ -414,7 +479,7 @@ async function giveHint(id) {
   return work(async () => {
     busy('풀이를 보고 힌트를 생각하고 있어요');
     const frames = await Store.get('shot-' + wrongs(x).at(-1).at) || [];
-    const h = await Grader.hint(S.key, frames, forAi(x));
+    const h = await Grader.hint(S.key, frames, forAi(x), await refsFor(set, [x]));
     S.hints[id] = { ...h, at: Date.now() };
     await save('hints');
     await keepShots();
@@ -422,10 +487,10 @@ async function giveHint(id) {
 }
 
 async function fixMark(id, how) {
-  const t = [...(S.log[id] || [])];
+  const t = [...(S.log[id] || [])], mine = t.length > (S.past[id] || 0);  // 지난 회차의 표시는 고치지 않는다
   if (how === 'hint') delete S.hints[id];
-  else if (how === 'del') t.pop();
-  else if (t.length) t[t.length - 1] = { ...t[t.length - 1], r: how, miss: '' };
+  else if (how === 'del') { if (mine) t.pop(); }
+  else if (mine) t[t.length - 1] = { ...t[t.length - 1], r: how, miss: '' };
   else t.push({ r: how, read: '', at: Date.now() });
   S.log[id] = t;
   view.fresh = {};
@@ -448,11 +513,13 @@ document.addEventListener('click', async e => {
     case 'grade': if (view.shots.length) gradeFiles(view.shots.map(s => s.file)); break;
     case 'pick': $('#pick').click(); break;
     case 'retry': gradeFiles(null); break;
+    case 'again': startAgain(); break;
     case 'book': $('#book').click(); break;
     case 'parent': enterParent(); break;
     case 'leave': view.parent = false; render(); break;
   }
 });
+document.addEventListener('toggle', e => { const f = e.target.dataset?.fold; if (f) view.folds[f] = e.target.open; }, true);
 document.addEventListener('change', e => {
   const d = e.target.dataset;
   if (!d.essay) return;
@@ -464,7 +531,7 @@ for (const id of ['shoot', 'pick', 'book']) $('#' + id).addEventListener('change
   const files = [...e.target.files];
   e.target.value = '';
   if (!files.length) return;
-  if (id === 'book') return addBook(files[0]);
+  if (id === 'book') return addBooks(files);
   if (id === 'pick') return gradeFiles(files);
   view.error = null;
   view.shots.push(...files.map(file => ({ file, url: URL.createObjectURL(file) })));

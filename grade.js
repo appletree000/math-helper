@@ -65,8 +65,13 @@ const Grader = (() => {
   }
 
   // 장면들과 지시문을 보내고 정해진 모양의 JSON을 받는다.
-  async function askJson(key, blobs, prompt, properties) {
+  async function askJson(key, blobs, prompt, properties, refs = []) {
     const content = [];
+    for (const r of refs) {
+      const [, type, data] = r.url.match(/^data:(image\/\w+);base64,(.+)$/);
+      content.push({ type: 'text', text: r.text });
+      content.push({ type: 'image', source: { type: 'base64', media_type: type, data } });
+    }
     for (const [i, b] of blobs.entries()) {
       content.push({ type: 'text', text: `장면 ${i + 1}:` });
       content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: await b64(b) } });
@@ -90,10 +95,12 @@ const Grader = (() => {
     } finally { clearTimeout(timer); }
   }
 
-  const SCENES = '위 이미지들은 아이가 연습장에 손으로 푼 풀이를 찍은 사진이거나 동영상에서 뽑은 장면이고, 찍은 순서대로 있다. 같은 쪽이 여러 장면에 나올 수 있고, 옆으로 돌아가 있거나 일부만 보일 수 있다. 여러 장면을 합쳐서 읽어라.';
+  const SCENES = '"장면"이라고 적힌 이미지들은 아이가 연습장에 손으로 푼 풀이를 찍은 사진이거나 동영상에서 뽑은 장면이고, 찍은 순서대로 있다. 같은 쪽이 여러 장면에 나올 수 있고, 옆으로 돌아가 있거나 일부만 보일 수 있다. 여러 장면을 합쳐서 읽어라.';
+  const BOOK = '"문제집 N쪽 그림"은 인쇄된 문제집이다. 문제의 내용과 보기, 그림은 여기서 읽는다. 거기에 인쇄된 글과 수는 아이의 답이 아니고, 빨간 O, X는 전에 채점한 표시이니 무시한다. "정답 그림"은 답지에서 잘라 낸 것이라 옆 문제의 일부가 함께 보일 수 있다. 아이의 답은 "장면" 이미지에서만 찾는다.';
 
   const RULES = `너는 초등학교 6학년 수학 문제집을 채점하는 꼼꼼한 채점자다.
 ${SCENES}
+${BOOK}
 
 채점할 항목과 답지의 정답은 아래에 있다. 아래 항목만 채점한다. (1), (2)처럼 하위 문제가 있으면 하위 문제마다 항목이 따로 있다. 서로 영향을 주지 않게 하나씩 따로 판정한다.
 
@@ -110,6 +117,10 @@ ${SCENES}
 - 줄을 긋거나 까맣게 칠해 지운 것은 답으로 읽지 않는다. 여백의 낱개 계산은 연습이므로 답으로 읽지 않는다.
 - 고쳐 쓴 답이 있으면 고친 답을 채점한다. 같은 번호의 풀이가 두 번 있으면 나중에 다시 푼 것을 채점한다.
 - 같은 번호가 여러 쪽에 있을 수 있다. 아이가 쓴 쪽수로 구분하고, 어느 쪽 문제인지 알 수 없으면 unreadable로 한다.
+- 정답에 (예시)가 있으면 답지와 똑같지 않아도 문제의 조건에 맞고 수학적으로 옳으면 correct이다. 괄호 안에 (=17/7)처럼 적힌 것은 같은 값의 다른 표현이다. 대분수, 가분수, 약분하지 않은 분수는 값이 같으면 정답으로 본다. 문제에서 기약분수나 대분수로 쓰라고 한 때만 그 모양을 따진다.
+- 정답이 "이해하기"부터 "되돌아보기"까지 나뉘거나 (1), (2)로 나뉜 항목은 문제집 그림에서 같은 이름의 칸을 찾아 무엇을 쓰는 자리인지 확인한다. "/"는 빈칸이나 줄을 나눈 표시이고, 쉼표로 나눈 답은 순서대로이다. 모두 고르는 문제는 순서가 달라도 된다.
+- 선으로 잇는 문제는 어느 것끼리 이었는지를 본다. 아이가 기호나 낱말로 짝을 적었어도 짝이 맞으면 correct이다. ○표를 하는 문제도 고른 것을 글로 적었으면 그것으로 채점한다.
+- 정답 그림이 있는 항목은 아이가 그린 그림의 칸 배치나 모양이 정답 그림과 같은지 한 칸씩 비교한다. 선이 비뚤거나 칠이 고르지 않은 것은 상관없다. 그림이 흐려 비교할 수 없으면 unreadable로 한다.
 - 서술형이 아닌 항목은 풀이 과정을 채점하지 않고 최종 답만 채점한다.
 - [서술형] 표시가 있는 항목은 아이가 쓴 문장도 채점한다. 답지의 문장은 예시이므로 뜻이 맞으면 표현이 달라도 정답이다. 맞춤법, 말투, 문장 길이는 감점하지 않는다. 채점 메모에서 요구하는 내용을 빠뜨렸거나, 내용이 수학적으로 틀렸거나, 문제와 상관없는 말이면 wrong이다.
 
@@ -119,13 +130,13 @@ read와 miss는 아이에게 보이므로 정답이나 힌트를 적지 않는�
 모든 항목을 하나씩 빠짐없이 results에 넣는다.`;
 
   function describe(x) {
-    let s = `[id: ${x.id}] ${x.label}${x.essay ? ' [서술형]' : ''}\n문제: ${x.q}\n정답: ${x.a}`;
+    let s = `[id: ${x.id}] ${x.label}${x.essay ? ' [서술형]' : ''}\n문제: ${x.q || '문제집 그림에서 이 쪽의 이 번호를 읽는다.'}\n정답: ${x.a}`;
     if (x.note) s += `\n채점 메모: ${x.note}`;
     if (x.wrongs.length) s += `\n다시 푼 항목이다. 지난번에 틀린 답: ${x.wrongs.at(-1)}`;
     return s;
   }
 
-  async function grade(key, blobs, items) {
+  async function grade(key, blobs, items, refs) {
     const data = await askJson(key, blobs, RULES + '\n\n채점할 항목\n\n' + items.map(describe).join('\n\n'), {
       results: { type: 'array', items: {
         type: 'object', additionalProperties: false, required: ['id', 'read', 'verdict', 'miss'],
@@ -136,7 +147,7 @@ read와 miss는 아이에게 보이므로 정답이나 힌트를 적지 않는�
           miss: { type: 'string' }
         }
       } }
-    });
+    }, refs);
     return tidy(data.results, items);
   }
 
@@ -176,12 +187,12 @@ read와 miss는 아이에게 보이므로 정답이나 힌트를 적지 않는�
     });
   }
 
-  async function hint(key, blobs, x) {
-    let prompt = `${blobs.length ? SCENES + '\n\n' : ''}${HINT}\n\n${x.label}\n문제: ${x.q}\n정답(아이에게 절대 알려 주지 않는다): ${x.a}`;
+  async function hint(key, blobs, x, refs) {
+    let prompt = `${blobs.length ? SCENES + '\n' : ''}${BOOK}\n\n${HINT}\n\n${x.label}\n문제: ${x.q || '문제집 그림에서 이 쪽의 이 번호를 읽는다.'}\n정답(아이에게 절대 알려 주지 않는다): ${x.a}`;
     if (x.wrongs.length) prompt += `\n지금까지 쓴 틀린 답(차례대로): ${x.wrongs.join(' → ')}`;
     if (x.keys?.length) prompt += `\nhint에 쓰면 안 되는 말: ${x.keys.join(' | ')}`;
     for (let i = 0; i < 2; i++) {
-      const r = await askJson(key, blobs, prompt, { work: { type: 'string' }, hint: { type: 'string' }, gives_answer: { type: 'boolean' } });
+      const r = await askJson(key, blobs, prompt, { work: { type: 'string' }, hint: { type: 'string' }, gives_answer: { type: 'boolean' } }, refs);
       const text = String(r.hint || '').trim();
       if (text && r.gives_answer === false && !leaks(text, x)) return { text: text.slice(0, 400), work: String(r.work || '').slice(0, 400) };
       prompt += `\n\n앞서 만든 힌트는 답이 드러나서 쓸 수 없다: "${text}"\n답이 드러나지 않게 다른 힌트를 만든다.`;

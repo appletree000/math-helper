@@ -23,6 +23,9 @@ button:disabled{cursor:default}
 .sets em{font-style:normal;font-weight:700;color:var(--red)}
 .sets small{font-size:15px;color:var(--soft);text-align:right}
 .sets button:disabled{color:var(--soft)}.sets button:disabled em{color:inherit}
+details{width:100%;border-top:2px solid #a9c8e6}summary{display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:space-between;align-items:center;min-height:56px;padding:10px 4px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}summary b::before{content:"▸";display:inline-block;width:1.2em;color:var(--blue)}details[open]>summary b::before{content:"▾"}
+summary small{font-size:15px;color:var(--soft)}summary:focus-visible{outline:3px solid var(--sun)}
 .home section>.link{margin-top:16px;color:var(--soft)}
 .home .parent{background:var(--sky);display:grid;gap:10px;justify-items:start}
 .parent h3{font-size:17px;margin-top:14px}.parent p{max-width:40em}
