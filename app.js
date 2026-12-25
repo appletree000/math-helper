@@ -30,8 +30,9 @@ const Store = (() => {
 
 // course: 배분표(단원별 하루 분량), round: 몇 차인지, begin: 앱으로 시작한 날(그 앞은 종이로 끝낸 날)
 // books: 문제집들, log: 항목별 시도(지난 회차 포함), past: 지난 회차까지의 시도 수, read: 읽은 개념 쪽, plan: 부모님이 정한 분량(문제집별), hints: 준 힌트(항목별)
-const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, key: '', pin: '', course: null, round: 1, begin: null };
-let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], frames: null, error: null, folds: {} };
+// days: 날짜별로 한 일, wait: 채점을 못 해 사진을 맡겨 둔 분량, note: 엄마의 한마디, phone: 문자 받을 번호, backup: 마지막 백업 때
+const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, days: {}, wait: {}, note: '', phone: '', backup: 0, key: '', pin: '', course: null, round: 1, begin: null };
+let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], list: false, error: null, park: false, folds: {}, day: null, album: [] };
 
 const save = (...ks) => Promise.all(ks.map(k => Store.set(k, S[k])));
 const niceDate = at => { const d = new Date(at); return `${d.getMonth() + 1}월 ${d.getDate()}일`; };
@@ -43,13 +44,18 @@ const itemsOf = p => p.parts ? p.parts.map(t => ({ ...t, essay: p.essay, part: t
 const logOf = x => S.log[x.id] || [];
 const tries = x => logOf(x).slice(S.past[x.id] || 0);  // 이번 회차에 푼 것
 const isRight = x => tries(x).some(t => t.r === 'O');
-const isOut = x => !isRight(x) && tries(x).length >= CELLS;
+const isAsked = x => { const t = tries(x).at(-1); return !!t && t.r === 'X' && !!t.ask; };  // 아이가 채점을 확인해 달라고 한 문제
+const isOut = x => !isRight(x) && !isAsked(x) && tries(x).length >= CELLS;
 const isOpen = x => !isRight(x) && !isOut(x);
 const wrongs = x => tries(x).filter(t => t.r === 'X');
 const solved = p => itemsOf(p).every(isRight);
 const allItems = s => s.problems.flatMap(p => itemsOf(p).map(x => ({ ...x, p, name: x.part ? `${p.name} ${x.part}` : p.name })));
 const openItems = s => allItems(s).filter(isOpen);
-const isDone = s => !!s.before || !openItems(s).length;
+const askedItems = s => allItems(s).filter(isAsked);
+const toGrade = s => openItems(s).filter(x => !isAsked(x));  // 부모님 확인을 기다리는 문제는 다시 채점하지 않는다
+// 확인을 부탁한 문제가 남아 있어도 다음 분량으로 갈 수 있다. 부모님이 X로 하거나 지우면 다시 풀 분량이 된다.
+const isDone = s => !!s.before || !toGrade(s).length;
+const isParked = s => !!S.wait[s.id] && !isDone(s);
 const doneAt = s => Math.max(...allItems(s).flatMap(x => tries(x).map(t => t.at)));
 const begun = s => allItems(s).some(x => tries(x).length);
 
@@ -170,21 +176,25 @@ function bookSets(books) {
   }));
 }
 // 흐름(flow): 차례로 이어서 푸는 묶음. 배분표 전체가 하나이고, 배분표에 없는 문제집은 저마다 하나다.
-const nextSet = flow => sets().find(s => s.flow === flow && !isDone(s));
+// 사진을 맡겨 둔 분량은 건너뛰고, 그것만 남으면 그 분량을 고른다.
+const firstOf = (all, flow) => { const left = all.filter(s => s.flow === flow && !isDone(s)); return left.find(s => !isParked(s)) || left[0]; };
+const nextSet = flow => firstOf(sets(), flow);
 const lastAt = s => Math.max(0, ...allItems(s).map(x => logOf(x).at(-1)?.at || 0));
 // 지금 풀 분량. 가장 최근에 푼 흐름에서 고르고, 푼 적이 없으면 첫 흐름이다.
 function nowSet(all) {
   const at = {};
   for (const s of all) at[s.flow] = Math.max(at[s.flow] || 0, lastAt(s));
-  return Object.keys(at).sort((a, b) => at[b] - at[a]).map(f => all.find(s => s.flow === f && !isDone(s))).find(Boolean);
-}const currentSet = () => sets().find(s => s.id === view.set);
+  return Object.keys(at).sort((a, b) => at[b] - at[a]).map(f => firstOf(all, f)).filter(Boolean).sort((a, b) => isParked(a) - isParked(b))[0];
+}
+const currentSet = () => sets().find(s => s.id === view.set);
 const readKey = (s, id) => { const at = pageAt(s.book, id); return bookKey(at.book) + '/' + at.id; };
 const toRead = s => begun(s) ? [] : s.reads.filter(id => !S.read[readKey(s, id)]);
 const howMuch = s => `${s.reads.length ? '개념 읽기와 ' : ''}${s.problems.length}문제`;
 
 /* ---------- 힌트를 쓸 수 있는지 ---------- */
 const hintUsed = s => allItems(s).find(x => S.hints[x.id]);
-const canHint = (s, x) => isOpen(x) && wrongs(x).length >= HINT_AFTER && !hintUsed(s);
+const mayHint = (s, x) => isOpen(x) && wrongs(x).length >= HINT_AFTER && !hintUsed(s);
+const canHint = (s, x) => mayHint(s, x) && !isAsked(x);
 
 /* ---------- 문제지 위의 칸과 O/X ---------- */
 const pitchOf = x => +x.pitch || PITCH;
@@ -245,6 +255,7 @@ function rowView(set, x) {
   const t = tries(x), last = t[t.length - 1], note = view.notes[x.id], h = S.hints[x.id];
   const boxes = Array.from({ length: CELLS }, (_, i) => `<i class="${t[i] ? (t[i].r === 'O' ? 'o' : 'x') : ''}">${t[i] ? t[i].r : ''}</i>`).join('');
   const msg = [];
+  if (isAsked(x)) msg.push('부모님께 확인을 부탁했어요.');
   if (isOut(x)) msg.push('다섯 번 풀었어요. 부모님과 함께 봐요.');
   if (note === 'not_found') msg.push('사진에서 못 찾았어요. 다시 찍어 주세요.');
   else if (note === 'other_problem') msg.push('다른 쪽 문제를 푼 것 같아요. 쪽수와 번호를 확인해 주세요.');
@@ -256,55 +267,132 @@ function rowView(set, x) {
   const hint = h ? `<div class="hint"><b>힌트</b><p>${esc(h.text)}</p>${view.parent && h.work ? `<small>풀이를 본 내용: ${esc(h.work)}</small>` : ''}</div>`
     : canHint(set, x) && !view.busy ? `<button class="ask" data-hint="${esc(x.id)}">힌트 받기</button>` : '';
   const id = esc(x.id);
+  const doubt = view.parent || view.busy || last?.r !== 'X' || last.checked ? '' : `<button class="doubt" data-ask="${id}">${last.ask ? '확인받지 않고 다시 풀게요' : last.read ? '내가 쓴 답과 달라요' : '채점을 확인해 주세요'}</button>`;
   const fix = view.parent ? `<div class="fix"><button data-fix="O" data-id="${id}">O로</button><button data-fix="X" data-id="${id}">X로</button><button data-fix="del" data-id="${id}">마지막 지우기</button>${h ? `<button data-fix="hint" data-id="${id}">힌트 지우기</button>` : ''}<button data-fix="show" data-id="${id}">정답 보기</button></div>` : '';
-  return `<li class="${isRight(x) ? 'right' : ''}"><b>${esc(x.name)}</b><span class="cells" aria-label="${t.map(y => y.r).join(' ') || '아직 안 풀었어요'}">${boxes}</span>${msg.length ? `<p>${esc(msg.join('\n'))}</p>` : ''}${hint}${fix}</li>`;
+  return `<li class="${isRight(x) ? 'right' : ''}"><button class="num" data-jump="${id}" aria-label="${esc(x.name)} 문제 보기">${esc(x.name)}</button><span class="cells" aria-label="${t.map(y => y.r).join(' ') || '아직 안 풀었어요'}">${boxes}</span>${msg.length ? `<p>${esc(msg.join('\n'))}</p>` : ''}${doubt}${hint}${fix}</li>`;
+}
+
+// 문제 목록. 다시 풀 문제를 맨 위에 두고 맞은 문제는 접는다. 세로 화면에서는 .rest를 단추로 펼친다.
+function listView(set) {
+  const all = allItems(set), rows = xs => `<ol>${xs.map(x => rowView(set, x)).join('')}</ol>`;
+  const part = (title, xs) => xs.length ? `<h3>${title}</h3>${rows(xs)}` : '';
+  const open = toGrade(set), again = open.filter(x => tries(x).length), first = open.filter(x => !tries(x).length), right = all.filter(isRight), fold = 'r:' + set.id;
+  const rest = (begun(set) ? part('아직 채점되지 않은 문제', first) : rows(first))
+    + (right.length ? `<details data-fold="${esc(fold)}" ${view.folds[fold] ? 'open' : ''}><summary><b>맞은 문제</b><small>${right.length}개</small></summary>${rows(right)}</details>` : '');
+  return `<div class="list">${again.length ? rows(again) : ''}${part('부모님이 확인할 문제', askedItems(set))}${part('부모님과 함께 볼 문제', all.filter(isOut))}
+    ${rest ? `<button class="sub more" data-act="list" aria-expanded="${view.list}">${view.list ? '문제 목록 닫기' : '문제 목록 보기'}</button><div class="rest${view.list ? ' open' : ''}">${rest}</div>` : ''}</div>`;
+}
+
+/* ---------- 하루에 한 일 ----------
+   아이가 분량을 열거나 찍거나 채점할 때마다 그날의 시각과 결과를 적는다. 부모님 메뉴의 "한 일"과 문자에 쓴다. */
+const KEEP_DAYS = 7;  // 채점한 사진을 남기는 날수
+const dayKey = (at = Date.now()) => { const d = new Date(at), two = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`; };
+const dayName = k => { const [, m, d] = k.split('-').map(Number); return `${m}월 ${d}일`; };
+const clock = at => new Date(at).toLocaleTimeString('ko-KR', { hour: 'numeric', minute: '2-digit' });
+
+function score(set) {
+  const all = allItems(set), ok = set.problems.filter(solved), fixed = ok.filter(p => itemsOf(p).some(x => wrongs(x).length)).length, names = xs => xs.map(x => x.name);
+  return { total: set.problems.length, once: ok.length - fixed, fixed, done: isDone(set), parked: isParked(set), begun: begun(set),
+    hard: names(all.filter(x => wrongs(x).length > 1)), out: names(all.filter(isOut)), asked: names(all.filter(isAsked)), hint: names(all.filter(x => S.hints[x.id])) };
+}
+
+function track(set) {
+  if (!set || set.before || view.parent) return;
+  const now = Date.now(), day = S.days[dayKey(now)] ||= { sets: {} }, r = day.sets[set.id] ||= { name: set.name, range: set.range, from: now };
+  r.to = now; r.sum = score(set);
+  for (const k of Object.keys(S.days).sort().slice(0, -60)) delete S.days[k];
+  return save('days').catch(e => console.error('days', e));
+}
+
+// 그날의 분량들. 오늘 것은 부모님이 고친 결과까지 바로 보인다.
+function dayRows(k) {
+  const live = k === dayKey() ? sets() : [];
+  return Object.entries(S.days[k]?.sets || {}).map(([id, r]) => { const s = live.find(x => x.id === id); return { id, ...r, sum: s ? score(s) : r.sum }; }).sort((a, b) => a.from - b.from);
+}
+const stateOf = m => m.done ? '끝' : m.parked ? '사진 맡김, 채점 기다림' : m.begun ? '하는 중' : '채점 전';
+function linesOf(r) {
+  const m = r.sum, left = m.total - m.once - m.fixed, some = (t, xs) => xs.length ? [`${t}: ${xs.join(', ')}`] : [];
+  return [`${clock(r.from)}~${clock(r.to)}`, ...(m.begun ? [`${m.total}문제 중 한 번에 맞힘 ${m.once}, 고쳐서 맞힘 ${m.fixed}${left ? `, 남음 ${left}` : ''}`] : [`${m.total}문제`]),
+    ...some('두 번 이상 틀림', m.hard), ...some('다섯 번 틀림', m.out), ...some('힌트 씀', m.hint), ...some('확인할 문제', m.asked)];
+}
+const report = k => [`[수학] ${dayName(k)}`, ...dayRows(k).map(r => `\n${r.name} ${stateOf(r.sum)}\n${r.range}\n${linesOf(r).join('\n')}`)].join('\n');
+
+// 문자 앱을 열고 내용을 채운다. 보내기는 문자 앱에서 누른다.
+const smsHref = text => `sms:${S.phone}?&body=${encodeURIComponent(text)}`;
+const smsLink = () => S.phone && dayRows(dayKey()).some(r => r.sum.done || r.sum.parked) ? `<a class="sub sms" href="${esc(smsHref(report(dayKey())))}">엄마에게 문자 보내기</a>` : '';
+
+// 끝낸 분량의 칭찬. 고쳐서 맞힌 문제를 먼저 알아준다.
+function praise(set) {
+  const { total, once, fixed } = score(set);
+  const box = (n, text, big) => `<div class="${big ? 'big' : ''}"><b>${n}</b><span>${text}</span></div>`;
+  return `<div class="praise">${fixed ? box(fixed, '고쳐서 맞힌 문제', true) : ''}${once ? box(once, '한 번에 맞힌 문제', !fixed) : ''}</div>${fixed ? '<p>틀린 문제를 포기하지 않고 다시 풀었어요. 정말 잘했어요!</p>' : once === total ? '<p>한 문제도 틀리지 않았어요. 차근차근 잘 풀었어요!</p>' : ''}`;
 }
 
 function guide(set) {
-  const left = openItems(set), again = left.filter(x => tries(x).length), first = left.filter(x => !tries(x).length);
+  const left = toGrade(set), asked = askedItems(set).length, again = left.filter(x => tries(x).length), first = left.filter(x => !tries(x).length);
   const names = xs => xs.map(x => esc(x.name)).join(', '), num = set.twice ? '<strong>쪽수와 문제 번호</strong>' : '문제 번호';
   if (!left.length) {
     const out = allItems(set).filter(isOut).length, next = nextSet(set.flow);
-    return (out ? `<h2>이번 분량 끝!</h2><p>${out}개는 부모님과 함께 봐요.</p>` : '<h2>모두 맞았어요!</h2><p>이번 분량을 끝냈어요.</p>')
+    return (out || asked ? `<h2>이번 분량 끝!</h2>${out ? `<p>${out}개는 부모님과 함께 봐요.</p>` : ''}${asked ? `<p>${asked}개는 부모님이 집에 오시면 확인해 주실 거예요. 연습장을 잘 두어요.</p>` : ''}` : '<h2>모두 맞았어요!</h2>') + (set.before ? '' : praise(set))
       + (next ? `<button class="main" data-open="${esc(next.id)}">다음 분량 하기</button><p>다음은 ${esc(next.range)}, ${howMuch(next)}예요.</p>` : set.flow === 'course' ? roundButton() : '')
-      + '<button class="sub" data-act="again">이 분량 다시 풀기</button>';
+      + (set.before ? '' : smsLink()) + (asked ? '' : '<button class="sub" data-act="again">이 분량 다시 풀기</button>');
   }
   const books = toRead(set);
   if (books.length) return `<h2>먼저 개념을 읽어요</h2><p>${esc(books.map(id => labelAt(set.book, id)).join(', '))}을 천천히 읽어요. 중요한 곳은 필기하기를 눌러 표시해도 돼요.</p><button class="main" data-act="read">다 읽었어요</button>`;
   if (!begun(set)) return `<h2>연습장에 ${set.problems.length}문제를 풀어요</h2><p>${esc(set.range)}이에요. ${num}를 꼭 쓰고, (1), (2)가 있으면 그것도 써요. 다 풀면 글씨가 잘 보이게 사진을 찍어요.</p>${set.tests.length ? `<p>맨 끝의 서술형은 <strong>${esc(testName(set.tests).replace('서술형 ', ''))}만</strong> 풀어요. 번호 앞에 '서술형'이라고 쓰고, 풀이 과정도 써요.</p>` : ''}`;
-  if (!again.length) return `<h2>다시 찍을 문제</h2><p class="list">${names(first)}</p><p>아직 채점되지 않았어요.</p>`;
-  const hintable = left.filter(x => canHint(set, x));
-  return `<h2>다시 풀 문제</h2><p class="list">${names(again)}</p><p>연습장 새 자리에 ${num}를 쓰고 풀어요. 다시 푼 곳만 찍으면 돼요.</p>
+  if (!again.length) return `<h2>다시 찍을 문제</h2><p class="names">${names(first)}</p><p>아직 채점되지 않았어요.</p>`;
+  const hintable = left.filter(x => canHint(set, x)), fixedNow = allItems(set).filter(x => view.fresh[x.id] && isRight(x) && wrongs(x).length).length;
+  return `${fixedNow ? `<p class="cheer">${fixedNow}개를 고쳐서 맞혔어요!</p>` : ''}<h2>다시 풀 문제 ${again.length}개</h2><p>아래에서 번호를 누르면 그 문제가 나와요. 연습장 새 자리에 ${num}를 쓰고 풀어요. 다시 푼 곳만 찍으면 돼요.</p>
     ${first.length ? `<p>${names(first)}은 아직 채점되지 않았으니 함께 찍어요.</p>` : ''}
-    ${hintable.length ? '<p class="tip">세 번 틀린 문제는 아래에서 힌트를 받을 수 있어요. 이번 분량에서 딱 한 번이에요.</p>' : ''}`;
+    ${hintable.length ? '<p>세 번 틀린 문제는 힌트를 받을 수 있어요. 이번 분량에서 딱 한 번이에요.</p>' : ''}`;
 }
 
 // 1차를 모두 끝내면 2차를 처음부터 시작한다.
-const roundButton = () => `<p>${S.round}차를 모두 끝냈어요! 이제 ${S.round + 1}차로 처음부터 다시 풀어요.</p><button class="main" data-act="round">${S.round + 1}차 시작하기</button>`;
+const roundButton = () => sets().some(s => s.flow === 'course' && askedItems(s).length) ? `<p>${S.round}차를 모두 풀었어요! 부모님이 확인할 문제를 봐 주시면 ${S.round + 1}차를 시작할 수 있어요.</p>` : `<p>${S.round}차를 모두 끝냈어요! 이제 ${S.round + 1}차로 처음부터 다시 풀어요.</p><button class="main" data-act="round">${S.round + 1}차 시작하기</button>`;
 
 // 방금 찍은 사진. 연습장이 여러 쪽이면 더 찍어서 한 번에 채점한다.
 function shotsView() {
   return `<div class="shots">${view.shots.map((s, i) => `<div><img src="${s.url}" alt="찍은 사진 ${i + 1}"><button data-drop="${i}">빼기</button></div>`).join('')}</div>
-    <button class="main" data-act="grade">채점하기</button><button class="sub" data-act="shoot">한 장 더 찍기</button>`;
+    <button class="main" data-act="grade">채점하기</button><button class="sub" data-act="shoot">한 장 더 찍기</button>
+    ${view.park ? '<button class="sub" data-act="park">사진 맡기고 다음 분량 하기</button><p>사진은 잘 두었다가 나중에 채점할 수 있어요.</p>' : ''}`;
+}
+// 찍은 사진은 채점이 끝날 때까지 분량별로 저장해 둔다. 저장은 차례대로 한다.
+let saving = Promise.resolve();
+const shotOf = (file, ready) => ({ file, url: URL.createObjectURL(file), frame: ready ? Promise.resolve(file) : null });
+const frameOf = s => s.frame ||= Frames.extract([s.file]).then(a => a[0]);
+function savePhotos(id = view.set) {
+  const list = [...view.shots];
+  return saving = saving.then(async () => {
+    const frames = await Promise.all(list.map(frameOf));
+    await (frames.length ? Store.set('photo/' + id, frames) : Store.del('photo/' + id));
+  }).catch(e => {
+    console.error('photo', e);
+    if (view.set === id && !view.busy) { view.error = '사진을 저장하지 못했어요. 나가지 말고 바로 채점해 주세요.'; render(); }
+  });
+}
+async function loadPhotos(id) {
+  await saving;
+  const frames = await Store.get('photo/' + id).catch(e => console.error('photo', e));
+  if (view.set !== id || view.busy || !frames?.length || view.shots.length) return;
+  view.shots = frames.map(f => shotOf(f, true)); render();
 }
 function dropShots(i) {
   for (const s of i === undefined ? view.shots.splice(0) : view.shots.splice(i, 1)) URL.revokeObjectURL(s.url);
 }
 
 function setScreen(set) {
-  const left = toRead(set).length ? 0 : openItems(set).length;  // 개념을 읽기 전에는 찍기 단추를 숨긴다
+  const left = toRead(set).length ? 0 : toGrade(set).length;  // 개념을 읽기 전에는 찍기 단추를 숨긴다
   const actions = view.busy
     ? `<div class="busy" role="status"><span></span><p>${esc(view.busy)}</p></div>`
     : `${view.error ? `<p class="err" role="alert">${esc(view.error)}</p>` : ''}${left && view.shots.length ? shotsView() : left ? `
-        ${view.frames ? '<button class="main" data-act="retry">다시 채점하기</button>' : ''}
-        <button class="${view.frames ? 'sub' : 'main'}" data-act="shoot">연습장 찍기</button>
+        <button class="main" data-act="shoot">연습장 찍기</button>
         <button class="sub" data-act="pick">찍어 둔 사진 올리기</button>` : ''}`;
   return `<div class="work" data-set="${esc(set.id)}">
-    <div class="paper">${Ink.bar()}${set.pages.map(id => pageView(set, id)).join('')}</div>
+    <div class="paper">${Ink.bar()}${set.pages.map(id => pageView(set, id)).join('')}<button class="sub up" data-act="top">맨 위로</button></div>
     <aside>
       <header><button class="back" data-act="home">처음으로</button><span>${esc(set.range)}</span></header>
       <div class="todo">${guide(set)}${actions}</div>
-      <ol>${allItems(set).map(x => rowView(set, x)).join('')}</ol>
+      ${listView(set)}
     </aside></div>`;
 }
 
@@ -313,25 +401,33 @@ function homeScreen() {
   if (!S.books.length) return `<div class="home"><div class="hero"><h1>수학 도우미</h1><p>아직 문제집이 없어요. 부모님이 부모님 메뉴에서 문제집 파일과 API 키를 넣어 주세요.</p>
     ${view.parent ? '' : '<button class="main" data-act="parent">부모님 메뉴</button>'}</div>${view.parent ? parentPanel() : ''}</div>`;
   const all = sets(), s = nowSet(all), over = course() && !nextSet('course'), finished = all.filter(x => !x.before && isDone(x) && isToday(doneAt(x))).length;
+  const asked = sum(all.map(x => askedItems(x).length)), parked = all.filter(isParked);
   const where = s ? `${s.name}, ${s.range}` : '';
   let hero;
   if (over) hero = `<h1>${S.round}차 끝!</h1>${roundButton()}`;
   else if (!s) hero = '<h1>문제집을 다 풀었어요</h1><p>다시 풀고 싶으면 아래에서 분량을 골라요.</p>';
   else if (finished && !begun(s)) hero = `<h1>오늘 ${finished === 1 ? '분량을' : `${finished}번 분량을`} 끝냈어요</h1><p>더 하고 싶으면 다음 분량을 바로 할 수 있어요. 다음은 ${esc(where)}, ${howMuch(s)}예요.</p>
       <button class="main" data-open="${esc(s.id)}">다음 분량 하기</button>`;
-  else hero = `<h1>${finished ? '이번은' : '오늘은'} ${esc(s.range)}</h1><p>${esc(s.name)} · ${begun(s) ? `${s.problems.filter(p => itemsOf(p).some(isOpen)).length}문제 남았어요` : howMuch(s)}</p>
+  else hero = `<h1>${finished ? '이번은' : '오늘은'} ${esc(s.range)}</h1><p>${esc(s.name)} · ${begun(s) ? `${s.problems.filter(p => itemsOf(p).some(x => isOpen(x) && !isAsked(x))).length}문제 남았어요` : howMuch(s)}</p>
       <button class="main" data-open="${esc(s.id)}">${begun(s) ? '이어서 하기' : '시작하기'}</button>`;
   const folds = [...(course()?.units.map((u, i) => ({ id: 'u:' + i, title: u.name, mine: all.filter(x => x.flow === 'course' && x.unit === i), unit: '일' })) || []),
     ...S.books.filter(b => !inCourse(b)).map(b => ({ id: 'b:' + bookKey(b), title: b.title, mine: all.filter(x => x.flow === bookKey(b)), unit: '회' }))];
-  const books = folds.map(({ id, title, mine, unit }) => {
+  const isNow = f => f.mine.some(x => x.id === s?.id), now = folds.filter(isNow), others = folds.filter(f => !isNow(f));
+  const foldView = ({ id, title, mine, unit }) => {
     const next = nextSet(mine[0]?.flow);
     const list = mine.map(x => {
       const done = isDone(x), turn = x.id === next?.id;
-      return `<li><button data-open="${esc(x.id)}" ${done || turn || view.parent ? '' : 'disabled'}><b>${x.flow === 'course' ? `${x.day + 1}일차` : esc(x.range)}</b><span>${esc(x.flow === 'course' ? x.range : x.title)}</span><em>${x.before ? '' : `${x.problems.filter(solved).length}/${x.problems.length}`}</em><small>${x.before ? '종이로 끝' : done ? `${niceDate(doneAt(x))} 끝` : turn ? '할 차례' : '아직'}</small></button></li>`;
+      return `<li><button data-open="${esc(x.id)}" ${done || turn || isParked(x) || view.parent ? '' : 'disabled'}><b>${x.flow === 'course' ? `${x.day + 1}일차` : esc(x.range)}</b><span>${esc(x.flow === 'course' ? x.range : x.title)}</span><em>${x.before ? '' : `${x.problems.filter(solved).length}/${x.problems.length}`}</em><small>${x.before ? '종이로 끝' : isParked(x) ? '채점 기다림' : done && askedItems(x).length ? '확인 기다림' : done ? `${niceDate(doneAt(x))} 끝` : turn ? '할 차례' : '아직'}</small></button></li>`;
     }).join('');
     return `<details data-fold="${esc(id)}" ${view.folds[id] ?? (mine.some(x => x.id === s?.id) || folds.length === 1) ? 'open' : ''}><summary><b>${esc(title)}</b><small>${mine.filter(isDone).length}/${mine.length}${unit} 끝</small></summary><ul class="sets">${list}</ul></details>`;
-  }).join('');  return `<div class="home"><div class="hero">${hero}</div>
+  };
+  // 지금 하는 단원만 보이고 나머지는 한데 접는다.
+  const books = now.map(foldView).join('') + (now.length && others.length ? `<details class="others" data-fold="others" ${view.folds.others ? 'open' : ''}><summary><b>${course() ? '다른 단원 보기' : '다른 문제집 보기'}</b></summary>${others.map(foldView).join('')}</details>` : others.map(foldView).join(''));
+  const late = parked.map(x => `<button class="sub" data-late="${esc(x.id)}">맡겨 둔 사진 채점하기 (${esc(x.name)})</button>`).join('');
+  const extra = late + (finished || parked.length ? smsLink() : '');
+  return `<div class="home"><div class="hero">${S.note ? `<div class="note"><b>엄마의 한마디</b><p>${esc(S.note)}</p></div>` : ''}${hero}${extra ? `<div class="extra">${extra}</div>` : ''}</div>
     <section><h2>${course() ? `${S.round}차` : '문제집'}</h2>${books}
+    ${asked ? `<p class="asked">부모님이 확인할 문제가 ${asked}개 있어요.</p>` : ''}
     <button class="link" data-act="${view.parent ? 'leave' : 'parent'}">${view.parent ? '부모님 메뉴 닫기' : '부모님 메뉴'}</button></section>
     ${view.parent ? parentPanel() : ''}</div>`;
 }
@@ -382,7 +478,19 @@ function planView(b, i) {
 }
 
 function parentPanel() {
+  const asked = sets().filter(s => askedItems(s).length);
+  const late = sets().filter(isParked), setup = view.folds.setup ?? (!S.key || !S.books.length);
   return `<section class="parent"><h2>부모님 메뉴</h2>
+    ${dayView()}
+    ${asked.length ? `<h3>확인할 문제</h3><p>아이가 채점을 확인해 달라고 한 문제입니다. 열어서 연습장과 견주어 보고, 맞았으면 "O로", 틀렸으면 "X로", 다시 풀게 하려면 "마지막 지우기"를 누르세요. "마지막 지우기"를 누르면 틀린 횟수에서도 빠집니다.</p>${asked.map(s => `<button class="sub" data-open="${esc(s.id)}">${esc(s.name)}: ${esc(askedItems(s).map(x => x.name).join(', '))}</button>`).join('')}` : ''}
+    ${late.length ? `<h3>채점을 기다리는 사진</h3><p>${esc(late.map(s => s.name).join(', '))}. 인터넷과 API 요금을 확인한 뒤 처음 화면 위의 "맡겨 둔 사진 채점하기"를 누르세요.</p>` : ''}
+    <h3>엄마의 한마디</h3><p>아이의 처음 화면 맨 위에 보입니다. 비우고 저장하면 사라집니다.</p>
+    <form id="noteform" class="line"><textarea id="note" rows="2" maxlength="200" aria-label="엄마의 한마디">${esc(S.note)}</textarea><button class="sub">저장</button></form>
+    <h3>문자 받기</h3><p>번호를 넣으면 분량을 끝냈을 때 아이 화면에 "엄마에게 문자 보내기"가 나옵니다. 누르면 문자 앱이 열리고, 아이가 거기서 보내기를 눌러야 갑니다. 번호는 이 기기에만 저장됩니다.</p>
+    <form id="phoneform" class="line"><input id="phone" type="tel" autocomplete="off" value="${esc(S.phone)}" placeholder="전화번호" aria-label="문자 받을 번호"><button class="sub">저장</button>${S.phone ? `<a class="sub" href="${esc(smsHref('[수학] 시험 문자입니다.'))}">시험 문자 열기</a>` : ''}</form>
+    <h3>기록 백업</h3><p>${S.backup ? `마지막 백업: ${niceDate(S.backup)}.` : '아직 백업한 적이 없습니다.'}${Date.now() - S.backup > 7 * 864e5 ? ' <b>지금 한 번 저장해 두세요.</b>' : ''} O, X와 필기, 분량, 한 일이 파일 하나에 담깁니다. 문제집과 사진, API 키, 비밀번호, 전화번호는 담기지 않습니다.</p>
+    <div class="line"><button class="sub" data-act="backup">백업 파일 저장</button><button class="sub" data-act="restore">백업에서 되살리기</button></div>
+    <details class="plan" data-fold="setup" ${setup ? 'open' : ''}><summary><b>설정</b><small>API 키, 문제집, 배분표</small></summary><div class="setup">
     <h3>API 키</h3>
     <p>${S.key ? '저장되어 있습니다. 새 키를 넣으면 바뀝니다.' : '아직 없습니다. 키가 있어야 채점할 수 있습니다.'} 키는 이 기기에만 저장됩니다. 사용 한도를 정한 전용 키를 쓰세요.</p>
     <form id="keyform"><input id="key" type="password" autocomplete="off" placeholder="sk-ant-..." aria-label="API 키"><button class="sub">확인하고 저장</button></form>
@@ -392,9 +500,76 @@ function parentPanel() {
     <button class="sub" data-act="book">문제집 파일 넣기</button>
     ${course() ? courseView() : ''}
     ${S.books.some(b => !inCourse(b)) ? `<h3>분량 정하기</h3><p>몇 쪽씩 나눌지 정하거나, 쪽을 직접 누르세요. 누른 쪽부터 새 분량이 시작되고, 파란 쪽을 다시 누르면 앞 분량과 합쳐집니다. 개념 쪽은 바로 뒤 문제 쪽과 늘 함께 나옵니다. 개념책은 한 회가 끝날 때마다 실전책의 서술형·논술형 평가가 차례로 이어지고, 0으로 하면 넣지 않습니다. 채점한 기록은 그대로 남습니다.</p>${S.books.map((b, i) => inCourse(b) ? '' : planView(b, i)).join('')}` : ''}
+    </div></details>
     <h3>기존 O, X와 다시 풀기</h3><p>문제집에 이미 있던 O, X는 그대로 두고 그다음 칸부터 표시합니다. 끝낸 분량을 열면 "이 분량 다시 풀기"가 있고, 다시 풀어도 표시가 이어집니다. 다섯 칸이 다 차면 옆에 칸을 덧붙입니다.</p>
     <h3>채점 고치기</h3><p>이 메뉴가 열린 동안 위 목록에서 분량을 열면, O, X와 힌트를 고칠 수 있습니다. 정답은 화면에 나오지 않고, 문제마다 있는 "정답 보기"를 눌러야 보입니다. 채점을 시작하면 이 메뉴는 저절로 닫힙니다.</p>
   </section>`;
+}
+
+// 하루에 한 일과 그날 채점한 사진
+function dayView() {
+  const today = dayKey(), k = view.day || today, days = [...new Set([today, ...Object.keys(S.days).sort().reverse()])].slice(0, 7), rows = dayRows(k);
+  return `<h3>${k === today ? '오늘' : dayName(k)} 한 일</h3>
+    ${days.length > 1 ? `<div class="line">${days.map(d => `<button class="day" data-day="${d}" aria-pressed="${d === k}">${d === today ? '오늘' : dayName(d)}</button>`).join('')}</div>` : ''}
+    ${rows.length ? rows.map(r => `<div class="did"><b>${esc(r.name)} · ${stateOf(r.sum)}</b><span>${esc(r.range)}</span>${linesOf(r).map(l => `<p>${esc(l)}</p>`).join('')}${sets().some(s => s.id === r.id) ? `<button class="sub" data-open="${esc(r.id)}">열어 보기</button>` : ''}</div>`).join('') : '<p>아직 한 것이 없습니다.</p>'}
+    ${view.album.length ? `<p>채점한 연습장 사진입니다. 누르면 크게 보입니다. ${KEEP_DAYS}일 동안 남습니다.</p><div class="album">${view.album.map((a, i) => `<button data-photo="${i}"><img src="${a.url}" alt="${esc(a.name)} 연습장"><small>${clock(a.at)}</small></button>`).join('')}</div>` : ''}`;
+}
+
+async function loadAlbum() {
+  const day = view.day || dayKey(), list = [];
+  try {
+    for (const k of (await Store.keys()).filter(k => String(k).startsWith('done/') && dayKey(+k.slice(5)) === day)) {
+      const v = await Store.get(k);
+      for (const f of v?.frames || []) list.push({ at: +k.slice(5), name: v.name, file: f });
+    }
+  } catch (e) { console.error('album', e); }
+  if (day !== (view.day || dayKey())) return;
+  for (const a of view.album) URL.revokeObjectURL(a.url);
+  view.album = list.map(a => ({ ...a, url: URL.createObjectURL(a.file) }));
+  if (view.parent && view.name === 'home') render();
+}
+
+/* ---------- 백업 ---------- */
+const BACKUP = ['log', 'past', 'read', 'plan', 'hints', 'days', 'note', 'course', 'round', 'begin'];
+async function makeBackup() {
+  const ink = {};
+  for (const k of await Store.keys()) if (String(k).startsWith('ink-')) ink[k] = await Store.get(k);
+  return { kind: 'math-helper-backup', version: 1, at: Date.now(), data: Object.fromEntries(BACKUP.map(k => [k, S[k]])), ink };
+}
+async function saveBackup() {
+  const file = new File([JSON.stringify(await makeBackup())], `수학기록_${dayKey()}.json`, { type: 'application/json' });
+  let sent = false;
+  // 아이패드에서는 공유 창의 "파일에 저장"을 쓰고, 안 되면 내려받는다.
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); sent = true; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  if (!sent) {
+    const a = document.createElement('a'), url = URL.createObjectURL(file);
+    a.href = url; a.download = file.name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  S.backup = Date.now(); await save('backup'); render();
+}
+function validBackup(b) {
+  const d = b?.data, map = v => !!v && typeof v === 'object' && !Array.isArray(v), num = Number.isFinite;
+  return b?.kind === 'math-helper-backup' && b.version === 1 && num(b.at) && map(d) && map(b.ink) && ['log', 'past', 'read', 'plan', 'hints', 'days'].every(k => map(d[k]))
+    && Object.values(d.log).every(t => Array.isArray(t) && t.every(x => (x.r === 'O' || x.r === 'X') && num(x.at)))
+    && Object.entries(d.days).every(([k, v]) => /^\d{4}-\d\d-\d\d$/.test(k) && map(v.sets) && Object.values(v.sets).every(r => num(r.from) && num(r.to) && map(r.sum)))
+    && Object.values(b.ink).every(Array.isArray) && typeof d.note === 'string' && num(d.round)
+    && (d.course === null || d.course.units.every(u => u.rounds.every(r => [...r.pages, ...r.essays].every(num))));
+}
+async function restoreBackup(file) {
+  let b, ok = false;
+  try { b = JSON.parse(await file.text()); ok = validBackup(b); } catch (e) { /* 아래에서 안내 */ }
+  if (!ok) return tell('백업 파일이 아니거나 내용이 깨져 있습니다. 기록은 그대로입니다.');
+  if (!await ask(`<h2>${niceDate(b.at)} 백업으로 되살리기</h2><p>지금 이 패드의 O, X와 필기, 분량이 백업한 때의 것으로 바뀝니다. 그 뒤에 푼 기록은 사라집니다.</p>${BUTTONS}`)) return;
+  for (const k of BACKUP) S[k] = b.data[k];
+  S.wait = {};
+  await save(...BACKUP, 'wait');
+  for (const k of await Store.keys()) if (String(k).startsWith('ink-') && !(k in b.ink)) await Store.del(k);
+  for (const [k, v] of Object.entries(b.ink)) if (k.startsWith('ink-')) await Store.set(k, v);
+  await tell('기록을 되살렸습니다.' + (S.books.length ? '' : ' 이제 문제집 파일을 넣어 주세요.'));
+  location.reload();
 }
 
 async function setPlan(b, change) {
@@ -423,9 +598,14 @@ function render() {
 function go(name, set = null) {
   dropShots();
   Ink.reset();
-  Object.assign(view, { name, set, fresh: {}, notes: {}, frames: null, error: null });
+  Object.assign(view, { name, set, fresh: {}, notes: {}, list: false, error: null, park: false });
   render();
   scrollTo(0, 0);
+  if (view.parent && !set) loadAlbum();
+  if (!set) return;
+  const now = currentSet();
+  if (now && !isDone(now)) track(now);
+  return loadPhotos(set);
 }
 
 /* ---------- 대화상자 ---------- */
@@ -450,7 +630,7 @@ async function enterParent() {
     if (!p) return;
     if (p !== S.pin) return tell('비밀번호가 달라요.');
   }
-  view.parent = true; render();
+  view.parent = true; view.day = null; render(); $('.parent')?.scrollIntoView(); loadAlbum();
 }
 
 /* ---------- 문제집 넣기 ---------- */
@@ -538,15 +718,16 @@ const MESSAGES = {
 // 오래 걸리는 일을 하는 동안 화면이 꺼지지 않게 하고, 실패하면 이유를 보여 준다.
 async function work(job) {
   if (view.busy) return;
-  if (!S.key) { view.error = '부모님 메뉴에서 API 키를 먼저 넣어 주세요.'; return render(); }
+  if (!S.key) { view.error = '부모님 메뉴에서 API 키를 먼저 넣어 주세요.'; view.park = true; return render(); }
   let lock;
-  view.error = null;
+  view.error = null; view.park = false; view.busy = '잠깐만 기다려 주세요';  // 두 번 눌러도 한 번만 한다
   try {
     try { lock = await navigator.wakeLock?.request('screen'); } catch (e) { /* 없어도 된다 */ }
     await job();
   } catch (e) {
     console.error(e.code || e.message, e.detail || '');
     view.error = MESSAGES[e.code] || MESSAGES[e.message] || MESSAGES.media;
+    view.park = e instanceof Grader.GradeError;  // 사진은 괜찮은데 채점을 못 한 때는 맡기고 갈 수 있다
   } finally {
     view.busy = ''; lock?.release?.().catch(() => {});
     render();
@@ -569,20 +750,23 @@ async function refsFor(set, items) {
   return refs;
 }
 
-function gradeFiles(files) {
-  const set = currentSet(), items = set ? openItems(set) : [];
+// picked: 저장된 사진이나 영상. 없으면 찍어 둔 사진을 채점한다. 채점에 실패하면 사진이 남아 다시 누를 수 있다.
+function gradeFiles(picked) {
+  const set = currentSet(), items = set ? toGrade(set) : [];
   if (!items.length) return;
   return work(async () => {
     view.fresh = {}; view.notes = {};
     view.parent = false;  // 채점한 뒤 아이가 볼 화면이므로 부모님 메뉴를 닫는다
-    if (files) {
-      view.frames = null;
-      busy('사진을 살펴보고 있어요');
-      view.frames = await Frames.extract(files, p => { const el = $('.busy p'); if (el) el.textContent = `영상을 살펴보고 있어요 ${Math.round(p * 100)}%`; });
-      dropShots();
+    busy('사진을 살펴보고 있어요');
+    if (picked) {
+      const found = await Frames.extract(picked, p => { const el = $('.busy p'); if (el) el.textContent = `영상을 살펴보고 있어요 ${Math.round(p * 100)}%`; });
+      view.shots.push(...found.map(f => shotOf(f, true)));
+      await savePhotos(set.id);
     }
+    if (view.shots.length > 16) throw new Error('toomany');
+    const frames = await Promise.all(view.shots.map(frameOf));
     busy('채점하고 있어요. 1분쯤 걸려요');
-    const res = await Grader.grade(S.key, view.frames, items.map(forAi), await refsFor(set, items)), at = Date.now();
+    const res = await Grader.grade(S.key, frames, items.map(forAi), await refsFor(set, items)), at = Date.now();
     for (const r of res) {
       if (r.verdict === 'correct' || r.verdict === 'wrong') {
         S.log[r.id] = [...(S.log[r.id] || []), { r: r.verdict === 'correct' ? 'O' : 'X', read: r.read, miss: r.miss, at }];
@@ -590,18 +774,40 @@ function gradeFiles(files) {
       } else view.notes[r.id] = r.verdict;
     }
     await save('log');
-    await keepShots(at, view.frames);
-    view.frames = null;
+    delete S.wait[set.id]; await save('wait');
+    dropShots(); await savePhotos(set.id);
+    await Store.set('done/' + at, { name: set.name, frames }).catch(e => console.error('done', e));  // 부모님이 볼 사진
+    await track(set);
+    await keepShots(at, frames);
   });
 }
 
 // 힌트를 만들 때 아이의 풀이를 다시 볼 수 있도록, 힌트를 쓸 수 있는 문제의 마지막 장면만 남긴다.
 async function keepShots(at, frames) {
-  const need = new Set(sets().flatMap(s => allItems(s).filter(x => canHint(s, x)).map(x => 'shot-' + wrongs(x).at(-1).at)));
+  const need = new Set(sets().flatMap(s => allItems(s).filter(x => mayHint(s, x)).map(x => 'shot-' + wrongs(x).at(-1).at)));
   try {
     if (frames && need.has('shot-' + at)) await Store.set('shot-' + at, frames);
     for (const k of await Store.keys()) if (String(k).startsWith('shot-') && !need.has(k)) await Store.del(k);
+    const live = new Set(sets().filter(s => !isDone(s)).map(s => 'photo/' + s.id));
+    for (const k of await Store.keys()) if (String(k).startsWith('photo/') && !live.has(k)) await Store.del(k);
+    for (const k of await Store.keys()) if (String(k).startsWith('done/') && Date.now() - k.slice(5) > KEEP_DAYS * 864e5) await Store.del(k);
   } catch (e) { console.error('shots', e); }
+}
+
+// 채점을 못 하면 사진을 맡겨 두고 다음 분량으로 간다.
+async function park() {
+  const set = currentSet();
+  if (!set || view.busy || !view.shots.length) return;
+  await savePhotos(set.id);
+  if (view.error && !view.park) return;
+  S.wait[set.id] = Date.now();
+  await save('wait'); await track(set);
+  const next = nextSet(set.flow);
+  next && next.id !== set.id && !isParked(next) ? go('set', next.id) : go('home');
+}
+async function gradeLate(id) {
+  await go('set', id);
+  if (view.set === id && view.shots.length) return gradeFiles();
 }
 
 async function giveHint(id) {
@@ -613,7 +819,7 @@ async function giveHint(id) {
     const frames = await Store.get('shot-' + wrongs(x).at(-1).at) || [];
     const h = await Grader.hint(S.key, frames, forAi(x), await refsFor(set, [x]));
     S.hints[id] = { ...h, at: Date.now() };
-    await save('hints');
+    await save('hints'); await track(set);
     await keepShots();
   });
 }
@@ -622,11 +828,34 @@ async function fixMark(id, how) {
   const t = [...(S.log[id] || [])], mine = t.length > (S.past[id] || 0);  // 지난 회차의 표시는 고치지 않는다
   if (how === 'hint') delete S.hints[id];
   else if (how === 'del') { if (mine) t.pop(); }
-  else if (mine) t[t.length - 1] = { ...t[t.length - 1], r: how, miss: '' };
-  else t.push({ r: how, read: '', at: Date.now() });
+  else if (mine) t[t.length - 1] = { ...t[t.length - 1], r: how, miss: '', ask: false, checked: true, ...(how === 'O' && t[t.length - 1].ask ? { read: '' } : {}) };
+  else t.push({ r: how, read: '', at: Date.now(), checked: true });
   S.log[id] = t;
   view.fresh = {};
   await save('log', 'hints'); render();
+}
+
+// 아이가 채점을 확인해 달라고 하거나, 그 부탁을 거둔다. O, X는 부모님만 바꾼다.
+async function askCheck(id) {
+  const x = allItems(currentSet()).find(y => y.id === id), t = [...logOf(x)], last = t.at(-1);
+  if (view.busy || !tries(x).length || last.r !== 'X' || last.checked) return;
+  t[t.length - 1] = { ...last, ask: !last.ask };
+  S.log[id] = t;
+  await save('log'); track(currentSet()); render();
+}
+
+// 문제지에서 그 문제로 옮기고 자리를 잠깐 밝힌다.
+function jump(id) {
+  const set = currentSet(), x = allItems(set).find(y => y.id === id), fig = document.querySelector(`[data-page="${CSS.escape(x.p.page)}"]`);
+  if (!fig) return;
+  const at = pageAt(set.book, x.p.page), pg = at.book.pages[at.id], own = x.cells ? x.cells[0] : x.box, top = Math.min(own[1], x.p.cells?.[0][1] ?? own[1]);
+  const paper = $('.paper'), inner = getComputedStyle(paper).overflowY === 'auto', r = fig.getBoundingClientRect();
+  (inner ? paper : window).scrollBy({ top: r.top + top / pg.h * r.height - 110 - (inner ? paper.getBoundingClientRect().top : 0), behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
+  $('.flash')?.remove();
+  const f = document.createElement('i');
+  f.className = 'flash'; f.style.top = `${(top - 34) / pg.h * 100}%`;
+  f.addEventListener('animationend', () => f.remove());
+  fig.append(f);
 }
 
 // 개념을 다 읽으면 첫 문제 쪽으로 옮겨 준다.
@@ -634,7 +863,7 @@ async function doneReading() {
   const set = currentSet();
   if (!set) return;
   for (const id of set.reads) S.read[readKey(set, id)] = Date.now();
-  await save('read'); render();
+  await save('read'); track(set); render();
   const first = set.pages.find(id => !set.reads.includes(id));
   document.querySelector(`[data-page="${CSS.escape(first)}"]`)?.scrollIntoView();
 }
@@ -642,20 +871,29 @@ async function doneReading() {
 /* ---------- 누르기 ---------- */
 document.addEventListener('click', async e => {
   const b = e.target.closest('button');
+  if (b?.dataset.day) { view.day = b.dataset.day; view.album = []; render(); return loadAlbum(); }
+  if (b?.dataset.photo) return ask(`<img class="big" src="${view.album[b.dataset.photo].url}" alt="연습장 사진"><div><button class="sub" value="ok">닫기</button></div>`);
+  if (b?.dataset.late) return view.busy || gradeLate(b.dataset.late);
   if (!b || b.closest('dialog')) return;
   const d = b.dataset;
   if (d.open) return view.busy || go('set', d.open);
   if (d.fix === 'show') { const x = view.parent && allItems(currentSet()).find(y => y.id === d.id); return x && tell(`${x.name} 정답: ${x.a}`); }
   if (d.fix) return view.busy || fixMark(d.id, d.fix);
   if (d.hint) return giveHint(d.hint);
-  if (d.drop) { dropShots(+d.drop); return render(); }
+  if (d.jump) return jump(d.jump);
+  if (d.ask) return askCheck(d.ask);
+  if (d.drop) { dropShots(+d.drop); render(); return savePhotos(); }
   if (d.cut) return toggleCut(S.books[d.book], d.cut);
   switch (d.act) {
     case 'home': if (!view.busy) go('home'); break;
     case 'shoot': $('#shoot').click(); break;
-    case 'grade': if (view.shots.length) gradeFiles(view.shots.map(s => s.file)); break;
+    case 'grade': if (view.shots.length) gradeFiles(); break;
     case 'pick': $('#pick').click(); break;
-    case 'retry': gradeFiles(null); break;
+    case 'park': park(); break;
+    case 'backup': saveBackup(); break;
+    case 'restore': $('#restore').click(); break;
+    case 'list': view.list = !view.list; render(); break;
+    case 'top': scrollTo({ top: 0, behavior: 'smooth' }); break;
     case 'again': startAgain(); break;
     case 'round': nextRound(); break;
     case 'read': doneReading(); break;
@@ -677,15 +915,16 @@ document.addEventListener('change', e => {
   if (e.target.value) essays[d.essay] = e.target.value; else delete essays[d.essay];
   setPlan(b, { essays });
 });
-for (const id of ['shoot', 'pick', 'book']) $('#' + id).addEventListener('change', e => {
+for (const id of ['shoot', 'pick', 'book', 'restore']) $('#' + id).addEventListener('change', e => {
   const files = [...e.target.files];
   e.target.value = '';
   if (!files.length) return;
   if (id === 'book') return addBooks(files);
+  if (id === 'restore') return restoreBackup(files[0]);
   if (id === 'pick') return gradeFiles(files);
   view.error = null;
-  view.shots.push(...files.map(file => ({ file, url: URL.createObjectURL(file) })));
-  render();
+  view.shots.push(...files.map(file => shotOf(file)));
+  render(); savePhotos(); track(currentSet());
 });
 document.addEventListener('submit', async e => {
   if (e.target.matches('.days')) { e.preventDefault(); return saveDays(e.target); }
@@ -696,6 +935,13 @@ document.addEventListener('submit', async e => {
     let sum = 0;
     const tests = e.target.elements.tests;
     return setPlan(b, { ...(tests ? { per: Math.max(0, Math.floor(+tests.value) || 0) } : {}), pages: pagesOf(b).filter(id => { const w = 1 + readsOf(b, id).length, cut = !sum || sum + w > n; sum = cut ? w : sum + w; return cut; }) });
+  }
+  if (e.target.id === 'noteform') { e.preventDefault(); S.note = $('#note').value.trim(); await save('note'); render(); return tell(S.note ? '한마디를 저장했습니다.' : '한마디를 지웠습니다.'); }
+  if (e.target.id === 'phoneform') {
+    e.preventDefault();
+    const n = $('#phone').value.replace(/[^\d+]/g, '');
+    if (n && !/^\+?\d{8,15}$/.test(n)) return tell('전화번호를 다시 확인해 주세요.');
+    S.phone = n; await save('phone'); render(); return tell(n ? '번호를 저장했습니다. "시험 문자 열기"로 이 패드에서 문자가 되는지 확인해 주세요.' : '번호를 지웠습니다.');
   }
   if (e.target.id !== 'keyform') return;
   e.preventDefault();
