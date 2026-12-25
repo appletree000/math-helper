@@ -1,0 +1,193 @@
+// Claude API로 채점하고 힌트를 만든다.
+const Grader = (() => {
+  const API = 'https://api.anthropic.com/v1/';
+  const MODEL = 'claude-opus-5-6';
+
+  const headers = key => ({
+    'content-type': 'application/json',
+    'x-api-key': key,
+    'anthropic-version': '2026-10-21',
+    'anthropic-dangerous-direct-browser-access': 'true'
+  });
+
+  class GradeError extends Error {
+    constructor(code, detail) { super(code); this.code = code; this.detail = detail || ''; }
+  }
+
+  function codeFor(status, message) {
+    if (/credit balance/i.test(message)) return 'credit';
+    if (status === 401 || status === 403) return 'key';
+    if (status === 429) return 'busy';
+    if (status >= 500) return 'busy';
+    return 'request';
+  }
+
+  async function post(path, key, init) {
+    let r;
+    try { r = await fetch(API + path, { ...init, headers: headers(key) }); }
+    catch (e) { throw new GradeError(e.name === 'AbortError' ? 'timeout' : 'offline'); }
+    if (!r.ok) {
+      let m = '';
+      try { m = (await r.json()).error?.message || ''; } catch (e) { /* 본문 없음 */ }
+      throw new GradeError(codeFor(r.status, m), r.status + ' ' + m);
+    }
+    return r;
+  }
+
+  const checkKey = async key => { await post('models/' + MODEL, key, { method: 'GET' }); };
+
+  const b64 = blob => new Promise((ok, no) => {
+    const r = new FileReader();
+    r.onload = () => ok(r.result.split(',')[1]);
+    r.onerror = no;
+    r.readAsDataURL(blob);
+  });
+
+  async function readStream(res) {
+    const reader = res.body.getReader(), dec = new TextDecoder();
+    let buf = '', text = '', stop = null;
+    for (;;) {
+      let step;
+      try { step = await reader.read(); } catch (e) { throw new GradeError(e.name === 'AbortError' ? 'timeout' : 'offline'); }
+      if (step.done) break;
+      buf += dec.decode(step.value, { stream: true });
+      const lines = buf.split('\n');
+      buf = lines.pop();
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue;
+        const ev = JSON.parse(line.slice(5));
+        if (ev.type === 'content_block_delta' && ev.delta.type === 'text_delta') text += ev.delta.text;
+        else if (ev.type === 'message_delta') stop = ev.delta.stop_reason || stop;
+        else if (ev.type === 'error') throw new GradeError('busy', ev.error?.message);
+      }
+    }
+    return { text, stop };
+  }
+
+  // 장면들과 지시문을 보내고 정해진 모양의 JSON을 받는다.
+  async function askJson(key, blobs, prompt, properties) {
+    const content = [];
+    for (const [i, b] of blobs.entries()) {
+      content.push({ type: 'text', text: `장면 ${i + 1}:` });
+      content.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: await b64(b) } });
+    }
+    content.push({ type: 'text', text: prompt });
+    const schema = { type: 'object', additionalProperties: false, required: Object.keys(properties), properties };
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 300000);
+    try {
+      const res = await post('messages', key, {
+        method: 'POST', signal: ctl.signal,
+        body: JSON.stringify({
+          model: MODEL, max_tokens: 32000, stream: true,
+          output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+          messages: [{ role: 'user', content }]
+        })
+      });
+      const { text, stop } = await readStream(res);
+      if (stop !== 'end_turn') throw new GradeError('answer', 'stop: ' + stop);
+      try { return JSON.parse(text); } catch (e) { throw new GradeError('answer', 'json'); }
+    } finally { clearTimeout(timer); }
+  }
+
+  const SCENES = '위 이미지들은 아이가 연습장에 손으로 푼 풀이를 찍은 사진이거나 동영상에서 뽑은 장면이고, 찍은 순서대로 있다. 같은 쪽이 여러 장면에 나올 수 있고, 옆으로 돌아가 있거나 일부만 보일 수 있다. 여러 장면을 합쳐서 읽어라.';
+
+  const RULES = `너는 초등학교 6학년 수학 문제집을 채점하는 꼼꼼한 채점자다.
+${SCENES}
+
+채점할 항목과 답지의 정답은 아래에 있다. 아래 항목만 채점한다. (1), (2)처럼 하위 문제가 있으면 하위 문제마다 항목이 따로 있다. 서로 영향을 주지 않게 하나씩 따로 판정한다.
+
+판정 방법
+- 먼저 아이가 쓴 문제 번호와 하위 번호를 찾고, 그 항목의 최종 답을 보이는 그대로 읽는다. 정답에 맞추어 짐작해서 읽지 않는다.
+- 아이가 하위 번호를 안 쓰고 답만 차례로 썼으면, 문제의 순서대로 하위 문제의 답으로 읽는다. 어느 하위 문제의 답인지 알 수 없으면 unreadable로 한다.
+- correct: 답이 정답과 같다. 단위(cm, 배)를 빠뜨렸거나, 3.14와 3.140처럼 값이 같거나, ㉠을 ㄱ으로 쓴 것처럼 표기만 다르면 정답으로 본다.
+- wrong: 답이 분명히 보이고 정답과 다르다. 한 항목에 빈칸이 여럿이면 모두 맞아야 correct이다. 그 문제의 풀이 전체가 분명히 보이는데 이 항목만 쓰지 않은 것이 확실한 때도 wrong이다.
+- unreadable: 문제 번호는 보이지만 답이 흐리거나 잘려서 확실히 읽을 수 없다.
+- not_found: 어느 장면에서도 그 항목의 풀이를 찾을 수 없다.
+- other_problem: 번호는 같지만 다른 쪽의 문제를 푼 것이다. 풀이에 나온 수, 이름, 단위, 묻는 것이 이 문제와 전혀 맞지 않을 때만 고른다. 이 문제의 수를 한두 개 잘못 옮겼거나 계산이나 식이 틀린 것은 wrong이다.
+- 확실하지 않으면 wrong으로 하지 말고 unreadable로 한다.
+- 연습장에 빨간 펜으로 된 동그라미, 빗금, 세모, 밑줄은 전에 어른이 채점한 표시이다. 판정의 근거로 쓰지 말고 아이가 쓴 답만 보고 새로 판정한다.
+- 줄을 긋거나 까맣게 칠해 지운 것은 답으로 읽지 않는다. 여백의 낱개 계산은 연습이므로 답으로 읽지 않는다.
+- 고쳐 쓴 답이 있으면 고친 답을 채점한다. 같은 번호의 풀이가 두 번 있으면 나중에 다시 푼 것을 채점한다.
+- 같은 번호가 여러 쪽에 있을 수 있다. 아이가 쓴 쪽수로 구분하고, 어느 쪽 문제인지 알 수 없으면 unreadable로 한다.
+- 서술형이 아닌 항목은 풀이 과정을 채점하지 않고 최종 답만 채점한다.
+- [서술형] 표시가 있는 항목은 아이가 쓴 문장도 채점한다. 답지의 문장은 예시이므로 뜻이 맞으면 표현이 달라도 정답이다. 맞춤법, 말투, 문장 길이는 감점하지 않는다. 채점 메모에서 요구하는 내용을 빠뜨렸거나, 내용이 수학적으로 틀렸거나, 문제와 상관없는 말이면 wrong이다.
+
+read에는 아이가 쓴 최종 답을 읽은 그대로 짧게 적는다. 읽을 수 없거나 못 찾았으면 빈 문자열로 둔다.
+miss에는 서술형 항목이 wrong일 때만 무엇이 모자란지 짧게 적는다. 예: "안 씀", "고른 까닭이 없음". 그 밖에는 빈 문자열로 둔다.
+read와 miss는 아이에게 보이므로 정답이나 힌트를 적지 않는다.
+모든 항목을 하나씩 빠짐없이 results에 넣는다.`;
+
+  function describe(x) {
+    let s = `[id: ${x.id}] ${x.label}${x.essay ? ' [서술형]' : ''}\n문제: ${x.q}\n정답: ${x.a}`;
+    if (x.note) s += `\n채점 메모: ${x.note}`;
+    if (x.wrongs.length) s += `\n다시 푼 항목이다. 지난번에 틀린 답: ${x.wrongs.at(-1)}`;
+    return s;
+  }
+
+  async function grade(key, blobs, items) {
+    const data = await askJson(key, blobs, RULES + '\n\n채점할 항목\n\n' + items.map(describe).join('\n\n'), {
+      results: { type: 'array', items: {
+        type: 'object', additionalProperties: false, required: ['id', 'read', 'verdict', 'miss'],
+        properties: {
+          id: { type: 'string', enum: items.map(x => x.id) },
+          read: { type: 'string' },
+          verdict: { type: 'string', enum: ['correct', 'wrong', 'unreadable', 'not_found', 'other_problem'] },
+          miss: { type: 'string' }
+        }
+      } }
+    });
+    return tidy(data.results, items);
+  }
+
+  // 빠진 항목이나 서로 어긋난 판정은 X로 만들지 않고 "안 보임"으로 돌린다.
+  function tidy(rows, items) {
+    const ok = ['correct', 'wrong', 'unreadable', 'not_found', 'other_problem'];
+    return items.map(x => {
+      const mine = (Array.isArray(rows) ? rows : []).filter(r => r && r.id === x.id && ok.includes(r.verdict));
+      const none = { id: x.id, read: '', miss: '' };
+      if (!mine.length) return { ...none, verdict: 'not_found' };
+      if (mine.some(r => r.verdict !== mine[0].verdict)) return { ...none, verdict: 'unreadable' };
+      return { id: x.id, verdict: mine[0].verdict, read: String(mine[0].read || '').slice(0, x.essay ? 300 : 80), miss: x.essay ? String(mine[0].miss || '').slice(0, 80) : '' };
+    });
+  }
+
+  /* ---------- 힌트 ---------- */
+  const HINT = `너는 초등학교 6학년 아이의 수학 공부를 돕는 선생님이다. 아이가 아래 문제를 세 번 넘게 틀렸다. 답을 알려 주지 말고, 아이가 스스로 고칠 수 있게 힌트를 하나 준다.
+
+만드는 방법
+- 이미지가 있으면 아이의 풀이에서 이 문제를 찾아, 어디까지 맞게 생각했고 어디에서 어긋났는지 먼저 살핀다. 그 내용을 work에 부모님이 볼 수 있게 한두 문장으로 적는다. 풀이 과정이 안 보이면 안 보인다고 적고, 지금까지 쓴 틀린 답으로 짐작한다.
+- hint는 아이의 풀이에서 어긋난 바로 그 지점을 다시 보게 한다. 아이가 실제로 쓴 것을 짚어 말한다. 보이지 않는 것을 보았다고 하지 않는다.
+- 다음에 생각할 것 한 가지만 묻거나 알려 준다. 2~3문장, 아이에게 말하는 쉬운 "해요"체로 쓴다. 기호나 서식 없이 문장만 쓴다.
+
+지켜야 할 것
+- 정답을 말하지 않는다. 빈칸이 여럿이면 그중 하나도 말하지 않는다.
+- 정답을 돌려 말하지 않는다. 그대로 계산만 하면 답이 되는 완성된 식, 보기 중 무엇이 맞거나 틀리다는 말, 답의 첫 글자나 글자 수, "그보다 1 큰 수" 같은 말도 안 된다.
+- 낱말을 쓰는 문제이면 그 낱말을 쓰지 않고 뜻이나 배운 장면을 떠올리게 한다.
+다 쓴 뒤 hint만 읽고 답을 바로 쓸 수 있는지 스스로 확인해 gives_answer에 적는다.`;
+
+  // 문제에 이미 나온 말은 빼고, 정답이 힌트에 그대로 들어갔는지 본다.
+  function leaks(hint, x) {
+    const flat = s => s.replace(/\s+/g, '');
+    return (x.keys || []).some(k => {
+      if (flat(x.q).includes(flat(k)) && !/^[\d.]+$/.test(k)) return false;
+      if (/^[\d.]+$/.test(k)) return new RegExp(`(^|[^\\d.])${k.replace('.', '\\.')}(?![\\d]|\\.\\d)`).test(hint);
+      return flat(hint).includes(flat(k));
+    });
+  }
+
+  async function hint(key, blobs, x) {
+    let prompt = `${blobs.length ? SCENES + '\n\n' : ''}${HINT}\n\n${x.label}\n문제: ${x.q}\n정답(아이에게 절대 알려 주지 않는다): ${x.a}`;
+    if (x.wrongs.length) prompt += `\n지금까지 쓴 틀린 답(차례대로): ${x.wrongs.join(' → ')}`;
+    if (x.keys?.length) prompt += `\nhint에 쓰면 안 되는 말: ${x.keys.join(' | ')}`;
+    for (let i = 0; i < 2; i++) {
+      const r = await askJson(key, blobs, prompt, { work: { type: 'string' }, hint: { type: 'string' }, gives_answer: { type: 'boolean' } });
+      const text = String(r.hint || '').trim();
+      if (text && r.gives_answer === false && !leaks(text, x)) return { text: text.slice(0, 400), work: String(r.work || '').slice(0, 400) };
+      prompt += `\n\n앞서 만든 힌트는 답이 드러나서 쓸 수 없다: "${text}"\n답이 드러나지 않게 다른 힌트를 만든다.`;
+    }
+    throw new GradeError('hint');
+  }
+
+  return { grade, hint, checkKey, leaks, GradeError };
+})();
