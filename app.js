@@ -69,6 +69,16 @@ const readsOf = (b, id) => (b.pages[id].reads || []).filter(r => b.pages[r]);
 const spanOf = (b, ids) => { const all = ids.flatMap(id => [...readsOf(b, id), id]); return all.length > 1 ? `${label(b, all[0]).replace('쪽', '')}~${label(b, all[all.length - 1])}` : all.length ? label(b, all[0]) : ''; };
 const planOf = b => S.plan[bookKey(b)] || {};
 
+// 실전책의 서술형 평가는 같은 단원 개념책의 한 회가 끝날 때마다 몇 문제씩 이어서 푼다.
+const ESSAY_PER = 2;
+const isTest = p => p.essay && p.title === '서술형·논술형 평가';
+const pairOf = (b, from, to) => b.title.startsWith(from) ? S.books.find(x => x.title === b.title.replace(from, to)) : undefined;
+const testsFor = b => (pairOf(b, '개념책', '실전책')?.problems || []).filter(isTest);
+const perOf = b => planOf(b).per ?? ESSAY_PER;
+const isLent = (b, p) => { const c = isTest(p) && pairOf(b, '실전책', '개념책'); return !!c && perOf(c) > 0; };  // 개념책에서 푸는 문제
+// 다른 문제집에서 가져온 쪽은 '문제집/쪽'으로 적는다.
+const pageAt = (b, id) => { const i = id.lastIndexOf('/'), from = i > 0 && S.books.find(x => bookKey(x) === id.slice(0, i)); return from ? { book: from, id: id.slice(i + 1) } : { book: b, id }; };
+
 function startsOf(b) {
   const all = pagesOf(b), mine = planOf(b).pages;
   return new Set([all[0], ...(mine ? mine.filter(id => all.includes(id)) : all)]);
@@ -83,28 +93,39 @@ function groupsOf(b) {
     g.pages.push(id); home[id] = g;
   }
   for (const p of b.problems) {
+    if (isLent(b, p)) continue;
     const to = p.essay && moved[p.id], g = home[p.page];
     if (to === 'own') groups.splice(groups.indexOf(g) + 1, 0, { start: 'own:' + p.id, pages: [], base: [], extra: [p] });
     else if (to && to !== g.start && groups.some(x => x.start === to)) groups.find(x => x.start === to).extra.push(p);
     else g.base.push(p);
   }
-  return groups.filter(g => g.base.length + g.extra.length);
+  const out = groups.filter(g => g.base.length + g.extra.length), n = perOf(b), tests = n > 0 ? testsFor(b) : [];
+  if (tests.length) {
+    const from = bookKey(pairOf(b, '개념책', '실전책')), rest = tests.map(p => ({ ...p, page: from + '/' + p.page, pageLabel: '서술형 ' + p.page.replace('p', '') + '쪽' }));
+    for (const g of out) if (g.base.length) g.tests = rest.splice(0, n);
+    // 회가 모자라면 남은 서술형만으로 회를 더 만든다.
+    while (rest.length) out.push({ start: 'test:' + rest[0].id, pages: [], base: [], extra: [], tests: rest.splice(0, n) });
+  }
+  return out;
 }
+
+const testName = ps => ps.length ? `서술형 ${ps.map(p => +p.no).join(', ')}번` : '';
 
 function sets() {
   return S.books.flatMap(b => groupsOf(b).map(g => {
     const ps = [...g.base, ...g.extra], nos = ps.map(p => p.no), twice = new Set(nos).size < nos.length;
     const basePages = g.pages.filter(id => g.base.some(p => p.page === id));
     const span = spanOf(b, basePages), reads = basePages.flatMap(id => readsOf(b, id));
-    return { reads, id: bookKey(b) + '/' + g.start, start: g.start, book: b, twice, basePages, extra: g.extra,
-      range: [span, ...g.extra.map(p => `${label(b, p.page)} ${p.no}번`)].filter(Boolean).join(' + '),
-      title: [...new Set([...reads.map(id => b.pages[id].title), ...ps.map(p => p.title)])].join(', '),
-      pages: [...new Set(ps.map(p => p.page))].flatMap(id => basePages.includes(id) ? [...readsOf(b, id), id] : [id]),
-      problems: ps.map(p => ({ ...p, pageLabel: label(b, p.page), name: twice ? `${label(b, p.page)} ${p.no}` : p.no })) };
+    const tests = g.tests || [], all = [...ps, ...tests];
+    return { reads, id: bookKey(b) + '/' + g.start, start: g.start, book: b, twice, basePages, extra: g.extra, tests,
+      range: [span, ...g.extra.map(p => `${label(b, p.page)} ${p.no}번`), testName(tests)].filter(Boolean).join(' + '),
+      title: [...new Set([...reads.map(id => b.pages[id].title), ...all.map(p => p.title)])].join(', '),
+      pages: [...new Set(all.map(p => p.page))].flatMap(id => basePages.includes(id) ? [...readsOf(b, id), id] : [id]),
+      problems: [...ps.map(p => ({ ...p, pageLabel: label(b, p.page), name: twice ? `${label(b, p.page)} ${p.no}` : p.no })), ...tests.map(p => ({ ...p, name: '서술형 ' + p.no }))] };
   }));
 }
 const nextSet = b => sets().find(s => s.book === b && !isDone(s));
-const lastAt = b => Math.max(0, ...b.problems.flatMap(p => itemsOf(p).map(x => logOf(x).at(-1)?.at || 0)));
+const lastAt = b => Math.max(0, ...b.problems.concat(perOf(b) > 0 ? testsFor(b) : []).filter(p => !isLent(b, p)).flatMap(p => itemsOf(p).map(x => logOf(x).at(-1)?.at || 0)));
 // 가장 최근에 푼 문제집. 아직 푼 적이 없거나 다 풀었으면 남은 것 중 첫 문제집이다.
 function currentBook() {
   const left = S.books.filter(b => nextSet(b)), recent = [...left].sort((a, b) => lastAt(b) - lastAt(a))[0];
@@ -167,9 +188,9 @@ function marksOf(p) {
 }
 
 function pageView(set, id) {
-  const pg = set.book.pages[id], ps = set.book.problems.filter(p => p.page === id);
+  const at = pageAt(set.book, id), pg = at.book.pages[at.id], ps = at.book.problems.filter(p => p.page === at.id);
   return `<figure data-page="${esc(id)}"><img src="${esc(pg.img)}" width="${+pg.w}" height="${+pg.h}" alt="${esc(pg.label)}">
-    ${Ink.canvas(`ink-${bookKey(set.book)}-${id}`, pg.w, pg.h)}
+    ${Ink.canvas(`ink-${bookKey(at.book)}-${at.id}`, pg.w, pg.h)}
     <svg viewBox="0 0 ${+pg.w} ${+pg.h}" aria-hidden="true">${ps.map(marksOf).join('')}</svg></figure>`;
 }
 
@@ -204,7 +225,7 @@ function guide(set) {
   }
   const books = toRead(set);
   if (books.length) return `<h2>먼저 개념을 읽어요</h2><p>${esc(books.map(id => label(set.book, id)).join(', '))}을 천천히 읽어요. 중요한 곳은 필기하기를 눌러 표시해도 돼요.</p><button class="main" data-act="read">다 읽었어요</button>`;
-  if (!begun(set)) return `<h2>연습장에 ${set.problems.length}문제를 풀어요</h2><p>${esc(set.range)}이에요. ${num}를 꼭 쓰고, (1), (2)가 있으면 그것도 써요. 다 풀면 글씨가 잘 보이게 사진을 찍어요.</p>`;
+  if (!begun(set)) return `<h2>연습장에 ${set.problems.length}문제를 풀어요</h2><p>${esc(set.range)}이에요. ${num}를 꼭 쓰고, (1), (2)가 있으면 그것도 써요. 다 풀면 글씨가 잘 보이게 사진을 찍어요.</p>${set.tests.length ? `<p>맨 끝의 서술형은 <strong>${esc(testName(set.tests).replace('서술형 ', ''))}만</strong> 풀어요. 번호 앞에 '서술형'이라고 쓰고, 풀이 과정도 써요.</p>` : ''}`;
   if (!again.length) return `<h2>다시 찍을 문제</h2><p class="list">${names(first)}</p><p>아직 채점되지 않았어요.</p>`;
   const hintable = left.filter(x => canHint(set, x));
   return `<h2>다시 풀 문제</h2><p class="list">${names(again)}</p><p>연습장 새 자리에 ${num}를 쓰고 풀어요. 다시 푼 곳만 찍으면 돼요.</p>
@@ -265,22 +286,23 @@ function homeScreen() {
 }
 /* ---------- 부모님 메뉴 ---------- */
 function planView(b, i) {
-  const mine = sets().filter(s => s.book === b), starts = startsOf(b), essays = b.problems.filter(p => p.essay), moved = planOf(b).essays || {};
+  const mine = sets().filter(s => s.book === b), starts = startsOf(b), essays = b.problems.filter(p => p.essay && !isLent(b, p)), hasTests = testsFor(b).length, moved = planOf(b).essays || {};
   const count = id => b.problems.filter(p => p.page === id).length;
   const name = id => spanOf(b, [id]);
   const rows = mine.map((s, n) => `<li><small>${n + 1}회 · ${s.problems.length}문제${isDone(s) ? ' · 끝' : ''}</small><div>${
     s.basePages.map(id => `<button data-cut="${esc(id)}" data-book="${i}" class="${starts.has(id) ? 'first' : ''}" aria-label="${esc(name(id))}${starts.has(id) ? ', 분량의 첫 쪽' : '부터 새 분량'}">${esc(name(id))}</button>`).join('')}${
-    s.extra.map(p => `<span>서술형 ${esc(label(b, p.page))} ${esc(p.no)}번</span>`).join('')}</div></li>`).join('');
+    s.extra.map(p => `<span>서술형 ${esc(label(b, p.page))} ${esc(p.no)}번</span>`).join('')}${s.tests.length ? `<span>${esc(testName(s.tests))}</span>` : ''}</div></li>`).join('');
   const pick = p => {
     const own = groupsOf({ ...b }).find(g => g.pages.includes(p.page))?.start, now = moved[p.id] || '';
-    const opts = [['', '그 쪽과 함께'], ['own', '따로 한 회로'], ...mine.map((s, n) => [s.start, `${n + 1}회에 넣기 (${s.basePages.map(id => label(b, id)).join(', ')})`]).filter(([v]) => !v.startsWith('own:') && v !== own)];
+    const opts = [['', '그 쪽과 함께'], ['own', '따로 한 회로'], ...mine.map((s, n) => [s.start, `${n + 1}회에 넣기 (${s.basePages.map(id => label(b, id)).join(', ')})`]).filter(([v]) => !/^(own|test):/.test(v) && v !== own)];
     return `<label class="pick">${esc(label(b, p.page))} ${esc(p.no)}번 <select id="essay-${esc(p.id)}" data-essay="${esc(p.id)}" data-book="${i}">${opts.map(([v, t]) => `<option value="${esc(v)}" ${v === now ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
   };
   const fold = 'p:' + bookKey(b);
   return `<details class="plan" data-fold="${esc(fold)}" ${view.folds[fold] ?? S.books.length === 1 ? 'open' : ''}><summary><b>${esc(b.title)}</b><small>${mine.length}회</small></summary>
-    <form class="split" data-book="${i}"><label>한 번에 <input id="per${i}" type="number" inputmode="numeric" min="1" max="30" value="${mine[0].basePages.length + mine[0].reads.length || 1}" required> 쪽씩</label><button class="sub">나누기</button></form>
+    <form class="split" data-book="${i}"><label>한 번에 <input id="per${i}" type="number" inputmode="numeric" min="1" max="30" value="${mine[0].basePages.length + mine[0].reads.length || 1}" required> 쪽씩</label>${hasTests ? `<label>한 회가 끝나면 서술형 <input id="tests${i}" name="tests" type="number" inputmode="numeric" min="0" max="10" value="${perOf(b)}" required> 문제씩</label>` : ''}<button class="sub">나누기</button></form>
+    ${b.problems.some(p => isLent(b, p)) ? '<p>서술형·논술형 평가는 개념책 같은 단원의 각 회 끝에 들어 있습니다.</p>' : ''}
     <ol>${rows}</ol>
-    ${essays.length ? `<p><b>서술형은 문항별로</b></p>${essays.map(pick).join('')}` : ''}</details>`;
+    ${essays.length ? `<p><b>쪽 안에 있는 서술형은 문항별로</b></p>${essays.map(pick).join('')}` : ''}</details>`;
 }
 
 function parentPanel() {
@@ -292,7 +314,7 @@ function parentPanel() {
     <h3>문제집</h3>
     <p>${S.books.length ? S.books.map(b => esc(b.title)).join('<br>') : '넣은 문제집이 없습니다.'}</p>
     <button class="sub" data-act="book">문제집 파일 넣기</button>
-    ${S.books.length ? `<h3>분량 정하기</h3><p>몇 쪽씩 나눌지 정하거나, 쪽을 직접 누르세요. 누른 쪽부터 새 분량이 시작되고, 파란 쪽을 다시 누르면 앞 분량과 합쳐집니다. 개념 쪽은 바로 뒤 문제 쪽과 늘 함께 나옵니다. 채점한 기록은 그대로 남습니다.</p>${S.books.map(planView).join('')}` : ''}
+    ${S.books.length ? `<h3>분량 정하기</h3><p>몇 쪽씩 나눌지 정하거나, 쪽을 직접 누르세요. 누른 쪽부터 새 분량이 시작되고, 파란 쪽을 다시 누르면 앞 분량과 합쳐집니다. 개념 쪽은 바로 뒤 문제 쪽과 늘 함께 나옵니다. 개념책은 한 회가 끝날 때마다 실전책의 서술형·논술형 평가가 차례로 이어지고, 0으로 하면 넣지 않습니다. 채점한 기록은 그대로 남습니다.</p>${S.books.map(planView).join('')}` : ''}
     <h3>기존 O, X와 다시 풀기</h3><p>문제집에 이미 있던 O, X는 그대로 두고 그다음 칸부터 표시합니다. 끝낸 분량을 열면 "이 분량 다시 풀기"가 있고, 다시 풀어도 표시가 이어집니다. 다섯 칸이 다 차면 옆에 칸을 덧붙입니다.</p>
     <h3>채점 고치기</h3><p>이 메뉴가 열린 동안 위 목록에서 분량을 열면, 문제마다 정답이 보이고 O, X와 힌트를 고칠 수 있습니다.</p>
   </section>`;
@@ -440,12 +462,12 @@ const busy = text => { view.busy = text; render(); };
 async function refsFor(set, items) {
   const refs = [];
   for (const id of new Set(items.map(x => x.p.page))) {
-    const pg = set.book.pages[id], im = new Image();
+    const at = pageAt(set.book, id), pg = at.book.pages[at.id], im = new Image();
     im.src = pg.img; await im.decode();
     const c = document.createElement('canvas'), k = Math.min(1, 1100 / pg.w);
     c.width = Math.round(pg.w * k); c.height = Math.round(pg.h * k);
     c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
-    refs.push({ text: `문제집 ${pg.label} 그림:`, url: c.toDataURL('image/jpeg', 0.8) });
+    refs.push({ text: `문제집 ${items.find(x => x.p.page === id).p.pageLabel} 그림:`, url: c.toDataURL('image/jpeg', 0.8) });
   }
   for (const x of items) if (x.aimg) refs.push({ text: `[id: ${x.id}]의 정답 그림:`, url: x.aimg });
   return refs;
@@ -567,7 +589,8 @@ document.addEventListener('submit', async e => {
     const b = S.books[e.target.dataset.book], n = Math.max(1, Math.floor(+e.target.querySelector('input').value) || 1);
     // 개념 쪽도 쪽수에 넣어 센다. 개념과 바로 뒤 문제는 떼지 않는다.
     let sum = 0;
-    return setPlan(b, { pages: pagesOf(b).filter(id => { const w = 1 + readsOf(b, id).length, cut = !sum || sum + w > n; sum = cut ? w : sum + w; return cut; }) });
+    const tests = e.target.elements.tests;
+    return setPlan(b, { ...(tests ? { per: Math.max(0, Math.floor(+tests.value) || 0) } : {}), pages: pagesOf(b).filter(id => { const w = 1 + readsOf(b, id).length, cut = !sum || sum + w > n; sum = cut ? w : sum + w; return cut; }) });
   }
   if (e.target.id !== 'keyform') return;
   e.preventDefault();
