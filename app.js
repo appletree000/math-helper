@@ -3,6 +3,8 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const CELLS = 5;       // O/X 칸 수 = 풀 수 있는 횟수
 const HINT_AFTER = 3;  // 이만큼 틀리면 힌트를 쓸 수 있다
+const REPEAT = 2;      // 한 분량에서 같은 실수가 이만큼 나오면 부모님께 알린다
+const STAR_AFTER = 3;  // 한 문제를 이만큼 틀리면 별표 도장을 찍을지 부모님께 알린다
 const PITCH = 34;      // 앱이 그려 넣는 칸의 크기(문제지 그림 기준)
 
 const Store = (() => {
@@ -32,7 +34,7 @@ const Store = (() => {
 // books: 문제집들, log: 항목별 시도(지난 회차 포함), past: 지난 회차까지의 시도 수, read: 읽은 개념 쪽, plan: 부모님이 정한 분량(문제집별), hints: 준 힌트(항목별)
 // days: 날짜별로 한 일, wait: 채점을 못 해 사진을 맡겨 둔 분량, note: 엄마의 한마디, phone: 문자 받을 번호, backup: 마지막 백업 때
 const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, days: {}, wait: {}, note: '', phone: '', backup: 0, key: '', pin: '', course: null, round: 1, begin: null };
-let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], list: false, error: null, park: false, folds: {}, day: null, album: [] };
+let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], list: false, error: null, park: false, folds: {}, day: null, album: [], proof: [] };
 
 const save = (...ks) => Promise.all(ks.map(k => Store.set(k, S[k])));
 const niceDate = at => { const d = new Date(at); return `${d.getMonth() + 1}월 ${d.getDate()}일`; };
@@ -66,6 +68,40 @@ const forAi = x => ({
   q: x.p.q ? (x.part ? `${x.p.q} / 하위 문제: ${x.q}` : x.q) : '', aimg: x.aimg,
   wrongs: wrongs(x).map(t => t.read).filter(Boolean)
 });
+
+/* ---------- 부모님 도장 ----------
+   채점할 때 틀린 까닭(cause)을 함께 받는다. 같은 실수가 되풀이되면 care를, 한 문제를 여러 번 틀리면 star를 'ask'로 두고 부모님께 알린다.
+   부모님이 도장을 찍으면 care나 star가 'yes'가 되고, 찍지 않고 넘기면 'no'가 된다. O, X와 틀린 횟수는 바뀌지 않는다. */
+const CAUSES = { calc: '단순 계산 실수', read: '문제를 잘못 읽음' };
+const STAMPS = { care: { name: '주의', say: '문제를 끝까지 읽고, 계산을 한 번 더 확인해요.' }, star: { name: '별표', say: '중요한 문제예요. 다시 한번 살펴봐요.' } };
+const misses = x => logOf(x).filter(t => t.r === 'X');  // 지난 회차에서 아직 확인하지 않은 것도 남긴다
+const pending = x => misses(x).some(t => t.care === 'ask' || t.star === 'ask');
+const pendingItems = s => allItems(s).filter(pending);
+const isStamped = t => t.r === 'X' && (t.care === 'yes' || t.star === 'yes');
+const stampsOf = x => ['care', 'star'].filter(k => misses(x).some(t => t[k] === 'yes'));
+const newStamps = s => allItems(s).filter(x => logOf(x).some(t => isStamped(t) && t.unseen));
+
+// 채점한 뒤에 부모님께 알릴 것을 고른다.
+function flag(set) {
+  const all = allItems(set);
+  for (const c of ['calc', 'read']) {
+    const same = all.flatMap(x => wrongs(x).filter(t => t.cause === c));
+    if (same.length >= REPEAT) for (const t of same) t.care ||= 'ask';
+  }
+  for (const x of all) { const w = wrongs(x); if (w.length >= STAR_AFTER && !w.some(t => t.star)) w.at(-1).star = 'ask'; }
+}
+
+// part: care(주의 도장)나 star(별표 도장), to: 찍을 도장이나 'no'
+async function stamp(id, part, to) {
+  if (!view.parent || view.busy) return;
+  S.log[id] = (S.log[id] || []).map(t => t.r === 'X' && t[part] === 'ask' ? { ...t, [part]: to, ...(to === 'no' ? {} : { unseen: true }) } : t);
+  await save('log'); render();
+}
+async function unstamp(id) {
+  if (!view.parent || view.busy) return;
+  S.log[id] = (S.log[id] || []).map(t => isStamped(t) ? { ...t, care: t.care === 'yes' ? 'no' : t.care, star: t.star === 'yes' ? 'no' : t.star, unseen: false } : t);
+  await save('log'); render();
+}
 
 /* ---------- 분량 ---------- */
 const bookKey = b => b.problems[0].id;
@@ -234,20 +270,43 @@ function whole(p) {
   return out;
 }
 
-function marksOf(p) {
+// 부모님이 찍은 도장. 별표는 문제 번호의 왼쪽, 주의는 번호 밑에 찍는다. 하위 문제가 받은 도장도 문제 번호에 한 번만 찍는다.
+// 번호의 자리를 모르는 문제집은 칸의 자리로 짐작한다.
+function numberAt(p) {
+  if (NUMBERS[p.id]) return NUMBERS[p.id];
+  const x = p.cells ? p : itemsOf(p)[0], w = pitchOf(x);
+  return x.cells ? [x.cells[0][0] - 10, x.cells[0][1] + 40, 42, 30] : [x.box[0], x.box[1] - w / 2, w, w];
+}
+function stampMarks(p, width) {
+  const ks = new Set(itemsOf(p).flatMap(stampsOf));
+  if (!ks.size) return '';
+  const [x, y, w, h] = numberAt(p);
+  let out = '';
+  if (ks.has('star')) {
+    const r = Math.max(20, Math.min(30, (x - 8) / 2)), cx = Math.max(r + 2, x - r - 4), cy = y + h / 2;  // 왼쪽 여백이 좁으면 조금 줄인다
+    out += `<path class="star" d="${Array.from({ length: 10 }, (_, i) => { const a = Math.PI * (i / 5 - 0.5), d = i % 2 ? r * 0.45 : r; return `${i ? 'L' : 'M'}${(cx + d * Math.cos(a)).toFixed(1)} ${(cy + d * Math.sin(a)).toFixed(1)}`; }).join('')}Z"/>`;
+  }
+  if (ks.has('care')) {
+    const wide = 58, at = Math.max(4, Math.min(x + w / 2 - wide / 2, width - wide - 4)), top = y + h + 9;
+    out += `<g class="care"><rect x="${at}" y="${top}" width="${wide}" height="32" rx="8"/><text x="${at + wide / 2}" y="${top + 23}">${STAMPS.care.name}</text></g>`;
+  }
+  return out;
+}
+
+function marksOf(p, width) {
   // 앱이 그린 작은 칸은 다섯 개뿐이라 넘치면 최근 다섯 번을 보여 준다.
   const row = (x, rs, fresh) => (x.cells ? rs : rs.slice(-CELLS)).map((r, i, a) => mark(x, i, r, fresh && i === a.length - 1)).join('');
   const own = x => row(x, logOf(x).map(t => t.r), view.fresh[x.id]);
-  if (!p.parts) return grid(p) + own(p);
+  if (!p.parts) return grid(p) + own(p) + stampMarks(p, width);
   const xs = itemsOf(p);
-  return (p.cells ? row(p, [...(S.past[p.id] || []), ...whole(p)], xs.some(x => view.fresh[x.id])) : '') + xs.map(x => grid(x) + own(x)).join('');
+  return (p.cells ? row(p, [...(S.past[p.id] || []), ...whole(p)], xs.some(x => view.fresh[x.id])) : '') + xs.map(x => grid(x) + own(x)).join('') + stampMarks(p, width);
 }
 
 function pageView(set, id) {
   const at = pageAt(set.book, id), pg = at.book.pages[at.id], ps = at.book.problems.filter(p => p.page === at.id);
   return `<figure data-page="${esc(id)}"><img src="${esc(pg.img)}" width="${+pg.w}" height="${+pg.h}" alt="${esc(pg.label)}">
     ${Ink.canvas(`ink-${bookKey(at.book)}-${at.id}`, pg.w, pg.h)}
-    <svg viewBox="0 0 ${+pg.w} ${+pg.h}" aria-hidden="true">${ps.map(marksOf).join('')}</svg></figure>`;
+    <svg viewBox="0 0 ${+pg.w} ${+pg.h}" aria-hidden="true">${ps.map(p => marksOf(p, +pg.w)).join('')}</svg></figure>`;
 }
 
 /* ---------- 푸는 화면 ---------- */
@@ -264,12 +323,14 @@ function rowView(set, x) {
     if (last?.r === 'X' && last.miss) msg.push(`다시 볼 곳: ${last.miss}`);
     if (last?.read) msg.push(`읽은 답: ${last.read}`);
   }
+  const got = stampsOf(x), seal = k => got.includes(k) ? `<b class="seal ${k}">${k === 'star' ? '<span aria-label="별표">★</span>' : STAMPS[k].name}</b>` : '';
+  const stamps = got.map(k => `<p class="say">${STAMPS[k].say}</p>`).join('');
   const hint = h ? `<div class="hint"><b>힌트</b><p>${esc(h.text)}</p>${view.parent && h.work ? `<small>풀이를 본 내용: ${esc(h.work)}</small>` : ''}</div>`
     : canHint(set, x) && !view.busy ? `<button class="ask" data-hint="${esc(x.id)}">힌트 받기</button>` : '';
   const id = esc(x.id);
   const doubt = view.parent || view.busy || last?.r !== 'X' || last.checked ? '' : `<button class="doubt" data-ask="${id}">${last.ask ? '확인받지 않고 다시 풀게요' : last.read ? '내가 쓴 답과 달라요' : '채점을 확인해 주세요'}</button>`;
-  const fix = view.parent ? `<div class="fix"><button data-fix="O" data-id="${id}">O로</button><button data-fix="X" data-id="${id}">X로</button><button data-fix="del" data-id="${id}">마지막 지우기</button>${h ? `<button data-fix="hint" data-id="${id}">힌트 지우기</button>` : ''}<button data-fix="show" data-id="${id}">정답 보기</button></div>` : '';
-  return `<li class="${isRight(x) ? 'right' : ''}"><button class="num" data-jump="${id}" aria-label="${esc(x.name)} 문제 보기">${esc(x.name)}</button><span class="cells" aria-label="${t.map(y => y.r).join(' ') || '아직 안 풀었어요'}">${boxes}</span>${msg.length ? `<p>${esc(msg.join('\n'))}</p>` : ''}${doubt}${hint}${fix}</li>`;
+  const fix = view.parent ? `<div class="fix"><button data-fix="O" data-id="${id}">O로</button><button data-fix="X" data-id="${id}">X로</button><button data-fix="del" data-id="${id}">마지막 지우기</button>${h ? `<button data-fix="hint" data-id="${id}">힌트 지우기</button>` : ''}${got.length ? `<button data-unstamp="${id}">도장 지우기</button>` : ''}<button data-fix="show" data-id="${id}">정답 보기</button></div>` : '';
+  return `<li class="${isRight(x) ? 'right' : ''}"><span class="name"><span>${seal('star')}<button class="num" data-jump="${id}" aria-label="${esc(x.name)} 문제 보기">${esc(x.name)}</button></span>${seal('care')}</span><span class="cells" aria-label="${t.map(y => y.r).join(' ') || '아직 안 풀었어요'}">${boxes}</span>${msg.length ? `<p>${esc(msg.join('\n'))}</p>` : ''}${stamps}${doubt}${hint}${fix}</li>`;
 }
 
 // 문제 목록. 다시 풀 문제를 맨 위에 두고 맞은 문제는 접는다. 세로 화면에서는 .rest를 단추로 펼친다.
@@ -293,7 +354,8 @@ const clock = at => new Date(at).toLocaleTimeString('ko-KR', { hour: 'numeric', 
 function score(set) {
   const all = allItems(set), ok = set.problems.filter(solved), fixed = ok.filter(p => itemsOf(p).some(x => wrongs(x).length)).length, names = xs => xs.map(x => x.name);
   return { total: set.problems.length, once: ok.length - fixed, fixed, done: isDone(set), parked: isParked(set), begun: begun(set),
-    hard: names(all.filter(x => wrongs(x).length > 1)), out: names(all.filter(isOut)), asked: names(all.filter(isAsked)), hint: names(all.filter(x => S.hints[x.id])) };
+    hard: names(all.filter(x => wrongs(x).length > 1)), out: names(all.filter(isOut)), asked: names(all.filter(isAsked)), hint: names(all.filter(x => S.hints[x.id])),
+    care: names(all.filter(x => misses(x).some(t => t.care === 'ask'))), star: names(all.filter(x => misses(x).some(t => t.star === 'ask'))) };
 }
 
 function track(set) {
@@ -311,9 +373,10 @@ function dayRows(k) {
 }
 const stateOf = m => m.done ? '끝' : m.parked ? '사진 맡김, 채점 기다림' : m.begun ? '하는 중' : '채점 전';
 function linesOf(r) {
-  const m = r.sum, left = m.total - m.once - m.fixed, some = (t, xs) => xs.length ? [`${t}: ${xs.join(', ')}`] : [];
+  const m = r.sum, left = m.total - m.once - m.fixed, some = (t, xs) => xs?.length ? [`${t}: ${xs.join(', ')}`] : [];
   return [`${clock(r.from)}~${clock(r.to)}`, ...(m.begun ? [`${m.total}문제 중 한 번에 맞힘 ${m.once}, 고쳐서 맞힘 ${m.fixed}${left ? `, 남음 ${left}` : ''}`] : [`${m.total}문제`]),
-    ...some('두 번 이상 틀림', m.hard), ...some('다섯 번 틀림', m.out), ...some('힌트 씀', m.hint), ...some('확인할 문제', m.asked)];
+    ...some('두 번 이상 틀림', m.hard), ...some('다섯 번 틀림', m.out), ...some('힌트 씀', m.hint), ...some('확인할 문제', m.asked),
+    ...some('주의 도장 확인(같은 실수 반복)', m.care), ...some('별표 도장 확인(3번 이상 틀림)', m.star)];
 }
 const report = k => [`[수학] ${dayName(k)}`, ...dayRows(k).map(r => `\n${r.name} ${stateOf(r.sum)}\n${r.range}\n${linesOf(r).join('\n')}`)].join('\n');
 
@@ -424,10 +487,13 @@ function homeScreen() {
   // 지금 하는 단원만 보이고 나머지는 한데 접는다.
   const books = now.map(foldView).join('') + (now.length && others.length ? `<details class="others" data-fold="others" ${view.folds.others ? 'open' : ''}><summary><b>${course() ? '다른 단원 보기' : '다른 문제집 보기'}</b></summary>${others.map(foldView).join('')}</details>` : others.map(foldView).join(''));
   const late = parked.map(x => `<button class="sub" data-late="${esc(x.id)}">맡겨 둔 사진 채점하기 (${esc(x.name)})</button>`).join('');
-  const extra = late + (finished || parked.length ? smsLink() : '');
+  const toStamp = sum(all.map(x => pendingItems(x).length)), fresh = view.parent ? [] : all.filter(x => newStamps(x).length);
+  const got = fresh.map(x => `<button class="sub" data-open="${esc(x.id)}">새 도장 보기 (${esc(x.name)})</button>`).join('');
+  const extra = late + got + (finished || parked.length ? smsLink() : '');
   return `<div class="home"><div class="hero">${S.note ? `<div class="note"><b>엄마의 한마디</b><p>${esc(S.note)}</p></div>` : ''}${hero}${extra ? `<div class="extra">${extra}</div>` : ''}</div>
     <section><h2>${course() ? `${S.round}차` : '문제집'}</h2>${books}
     ${asked ? `<p class="asked">부모님이 확인할 문제가 ${asked}개 있어요.</p>` : ''}
+    ${toStamp ? `<p class="asked">부모님이 도장을 확인할 문제가 ${toStamp}개 있어요.</p>` : ''}
     <button class="link" data-act="${view.parent ? 'leave' : 'parent'}">${view.parent ? '부모님 메뉴 닫기' : '부모님 메뉴'}</button></section>
     ${view.parent ? parentPanel() : ''}</div>`;
 }
@@ -481,6 +547,7 @@ function parentPanel() {
   const asked = sets().filter(s => askedItems(s).length);
   const late = sets().filter(isParked), setup = view.folds.setup ?? (!S.key || !S.books.length);
   return `<section class="parent"><h2>부모님 메뉴</h2>
+    ${stampView()}
     ${dayView()}
     ${asked.length ? `<h3>확인할 문제</h3><p>아이가 채점을 확인해 달라고 한 문제입니다. 열어서 연습장과 견주어 보고, 맞았으면 "O로", 틀렸으면 "X로", 다시 풀게 하려면 "마지막 지우기"를 누르세요. "마지막 지우기"를 누르면 틀린 횟수에서도 빠집니다.</p>${asked.map(s => `<button class="sub" data-open="${esc(s.id)}">${esc(s.name)}: ${esc(askedItems(s).map(x => x.name).join(', '))}</button>`).join('')}` : ''}
     ${late.length ? `<h3>채점을 기다리는 사진</h3><p>${esc(late.map(s => s.name).join(', '))}. 인터넷과 API 요금을 확인한 뒤 처음 화면 위의 "맡겨 둔 사진 채점하기"를 누르세요.</p>` : ''}
@@ -504,6 +571,32 @@ function parentPanel() {
     <h3>기존 O, X와 다시 풀기</h3><p>문제집에 이미 있던 O, X는 그대로 두고 그다음 칸부터 표시합니다. 끝낸 분량을 열면 "이 분량 다시 풀기"가 있고, 다시 풀어도 표시가 이어집니다. 다섯 칸이 다 차면 옆에 칸을 덧붙입니다.</p>
     <h3>채점 고치기</h3><p>이 메뉴가 열린 동안 위 목록에서 분량을 열면, O, X와 힌트를 고칠 수 있습니다. 정답은 화면에 나오지 않고, 문제마다 있는 "정답 보기"를 눌러야 보입니다. 채점을 시작하면 이 메뉴는 저절로 닫힙니다.</p>
   </section>`;
+}
+
+// 도장을 찍을지 확인할 문제. 까닭은 앱이 짐작한 것이므로 부모님이 사진을 보고 정한다.
+function stampView() {
+  const rows = sets().flatMap(s => pendingItems(s).map(x => ({ s, x })));
+  if (!rows.length) return '';
+  return `<h3>도장 확인할 문제</h3><p>한 분량에서 같은 실수를 ${REPEAT}번 이상 했거나, 한 문제를 ${STAR_AFTER}번 이상 틀렸습니다. 까닭은 앱이 풀이를 보고 짐작한 것이니 연습장 사진을 보고 정해 주세요. 도장을 찍어도 O, X는 그대로입니다.</p>
+    ${rows.map(({ s, x }) => {
+      const care = misses(x).filter(t => t.care === 'ask'), star = misses(x).some(t => t.star === 'ask'), id = esc(x.id);
+      const ats = new Set((star ? misses(x) : care).map(t => t.at)), pics = view.proof.map((a, i) => ({ ...a, i })).filter(a => ats.has(a.at));
+      const press = (part, to, text, cls = 'sub') => `<button class="${cls}" data-stamp="${to}" data-part="${part}" data-id="${id}">${text}</button>`;
+      return `<div class="did"><b>${esc(s.name)} · ${esc(x.name)}</b>
+        ${(star ? misses(x) : care).map(t => `<p>${niceDate(t.at)} 쓴 답: ${esc(t.read || '없음')}${CAUSES[t.cause] ? ` · ${CAUSES[t.cause]}` : ''}${t.why ? ` (${esc(t.why)})` : ''}</p>`).join('')}
+        ${pics.length ? `<div class="album">${pics.map(a => `<button data-proof="${a.i}"><img src="${a.url}" alt="연습장 사진"><small>${niceDate(a.at)} ${clock(a.at)}</small></button>`).join('')}</div>` : '<p>남아 있는 연습장 사진이 없습니다.</p>'}
+        ${care.length ? `<div class="line">${press('care', 'yes', '주의 도장 찍기')}${press('care', 'no', '주의 없이 넘기기', 'link')}</div>` : ''}
+        ${star ? `<div class="line">${press('star', 'yes', '★ 별표 도장 찍기')}${press('star', 'no', '별표 없이 넘기기', 'link')}</div>` : ''}
+        <button class="link" data-open="${esc(s.id)}">문제 열어 보기</button></div>`;
+    }).join('')}`;
+}
+const proofTimes = () => new Set(sets().flatMap(s => pendingItems(s).flatMap(x => misses(x).map(t => t.at))));
+async function loadProof() {
+  const list = [];
+  try { for (const at of proofTimes()) for (const f of (await Store.get('done/' + at))?.frames || []) list.push({ at, file: f }); } catch (e) { console.error('proof', e); }
+  for (const a of view.proof) URL.revokeObjectURL(a.url);
+  view.proof = list.map(a => ({ at: a.at, url: URL.createObjectURL(a.file) }));
+  if (view.parent && view.name === 'home') render();
 }
 
 // 하루에 한 일과 그날 채점한 사진
@@ -601,9 +694,13 @@ function go(name, set = null) {
   Object.assign(view, { name, set, fresh: {}, notes: {}, list: false, error: null, park: false });
   render();
   scrollTo(0, 0);
-  if (view.parent && !set) loadAlbum();
+  if (view.parent && !set) { loadAlbum(); loadProof(); }
   if (!set) return;
   const now = currentSet();
+  if (now && !view.parent && newStamps(now).length) {  // 아이가 열어 보면 처음 화면의 알림을 지운다
+    for (const x of newStamps(now)) S.log[x.id] = logOf(x).map(t => t.unseen ? { ...t, unseen: false } : t);
+    save('log').catch(e => console.error('log', e));
+  }
   if (now && !isDone(now)) track(now);
   return loadPhotos(set);
 }
@@ -630,7 +727,7 @@ async function enterParent() {
     if (!p) return;
     if (p !== S.pin) return tell('비밀번호가 달라요.');
   }
-  view.parent = true; view.day = null; render(); $('.parent')?.scrollIntoView(); loadAlbum();
+  view.parent = true; view.day = null; render(); $('.parent')?.scrollIntoView(); loadAlbum(); loadProof();
 }
 
 /* ---------- 문제집 넣기 ---------- */
@@ -769,10 +866,11 @@ function gradeFiles(picked) {
     const res = await Grader.grade(S.key, frames, items.map(forAi), await refsFor(set, items)), at = Date.now();
     for (const r of res) {
       if (r.verdict === 'correct' || r.verdict === 'wrong') {
-        S.log[r.id] = [...(S.log[r.id] || []), { r: r.verdict === 'correct' ? 'O' : 'X', read: r.read, miss: r.miss, at }];
+        S.log[r.id] = [...(S.log[r.id] || []), { r: r.verdict === 'correct' ? 'O' : 'X', read: r.read, miss: r.miss, at, ...(r.cause ? { cause: r.cause, why: r.why } : {}) }];
         view.fresh[r.id] = true;
       } else view.notes[r.id] = r.verdict;
     }
+    flag(set);
     await save('log');
     delete S.wait[set.id]; await save('wait');
     dropShots(); await savePhotos(set.id);
@@ -790,7 +888,8 @@ async function keepShots(at, frames) {
     for (const k of await Store.keys()) if (String(k).startsWith('shot-') && !need.has(k)) await Store.del(k);
     const live = new Set(sets().filter(s => !isDone(s)).map(s => 'photo/' + s.id));
     for (const k of await Store.keys()) if (String(k).startsWith('photo/') && !live.has(k)) await Store.del(k);
-    for (const k of await Store.keys()) if (String(k).startsWith('done/') && Date.now() - k.slice(5) > KEEP_DAYS * 864e5) await Store.del(k);
+    const proof = proofTimes();  // 도장을 확인할 문제의 사진은 확인할 때까지 남긴다
+    for (const k of await Store.keys()) if (String(k).startsWith('done/') && !proof.has(+k.slice(5)) && Date.now() - k.slice(5) > KEEP_DAYS * 864e5) await Store.del(k);
   } catch (e) { console.error('shots', e); }
 }
 
@@ -873,12 +972,15 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('button');
   if (b?.dataset.day) { view.day = b.dataset.day; view.album = []; render(); return loadAlbum(); }
   if (b?.dataset.photo) return ask(`<img class="big" src="${view.album[b.dataset.photo].url}" alt="연습장 사진"><div><button class="sub" value="ok">닫기</button></div>`);
+  if (b?.dataset.proof) return ask(`<img class="big" src="${view.proof[b.dataset.proof].url}" alt="연습장 사진"><div><button class="sub" value="ok">닫기</button></div>`);
   if (b?.dataset.late) return view.busy || gradeLate(b.dataset.late);
   if (!b || b.closest('dialog')) return;
   const d = b.dataset;
   if (d.open) return view.busy || go('set', d.open);
   if (d.fix === 'show') { const x = view.parent && allItems(currentSet()).find(y => y.id === d.id); return x && tell(`${x.name} 정답: ${x.a}`); }
   if (d.fix) return view.busy || fixMark(d.id, d.fix);
+  if (d.stamp) return stamp(d.id, d.part, d.stamp);
+  if (d.unstamp) return unstamp(d.unstamp);
   if (d.hint) return giveHint(d.hint);
   if (d.jump) return jump(d.jump);
   if (d.ask) return askCheck(d.ask);
