@@ -67,7 +67,7 @@ a.sub{display:flex;align-items:center;justify-content:center;min-height:48px;bor
 .pop{animation:pop .45s cubic-bezier(.3,1.6,.5,1) both}
 @keyframes pop{from{transform:scale(2.6);opacity:0}}
 aside{background:#fff;overflow-y:auto;padding:12px 18px calc(24px + env(safe-area-inset-bottom));padding-top:calc(12px + env(safe-area-inset-top))}
-aside header{display:flex;justify-content:space-between;align-items:center}
+aside header{display:flex;justify-content:space-between;align-items:center;gap:12px}aside header .back{flex:none;white-space:nowrap}
 .back{background:none;padding:8px 0;color:var(--blue);font-weight:700}
 .todo{background:var(--sky);border-radius:16px;padding:18px;margin:8px 0 14px;display:grid;gap:10px}
 .todo h2{font-size:23px;line-height:1.3}
@@ -88,11 +88,15 @@ aside li{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;padding:10p
 .praise b{display:block;font-size:34px;line-height:1.15;color:var(--deep)}.praise .big{background:var(--sun)}.praise .big b{font-size:48px}.praise span{font-size:15px;font-weight:700}
 .asked{margin-top:16px;font-weight:700}.others>details{padding-left:18px}
 aside li>p,.fix,.hint{width:100%}aside li p{font-size:15px;color:var(--soft);white-space:pre-line}
-.cells{display:grid;grid-template-columns:repeat(5,34px)}
+.cells{display:flex}.cells i{flex:none;width:36px}.cells .h{background:#fff3c4;color:var(--deep)}
 .cells i{height:34px;margin-left:-2px;border:2px solid #59a5dc;font:700 20px/30px Arial,sans-serif;text-align:center;color:var(--red)}
 .todo .names{font-size:19px;font-weight:700;color:var(--deep)}
 .ask{min-height:44px;margin-left:auto;padding:4px 16px;background:#fff;box-shadow:inset 0 0 0 2px #a9c8e6;color:var(--deep);font-size:15px;font-weight:700}.hint{background:#fff3c4;border-radius:12px;padding:12px 14px}aside .hint p{color:var(--ink);font-size:17px}.hint small{display:block;margin-top:8px;font-size:15px;color:var(--soft)}
 .fix{display:flex;flex-wrap:wrap;gap:6px}.fix button{min-height:44px;padding:4px 12px;background:var(--sky);font-size:15px}.fix small{width:100%;font-size:15px}
+
+/* 문제집을 나란히 할 때 */
+.picks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px}.picks>div{background:#fff;color:var(--ink);border-radius:18px;padding:20px;display:grid;gap:12px;align-content:space-between}
+.home .picks h2{font-size:26px;margin:0}.picks h2 small{font-size:16px;color:var(--red)}.hero .picks p{font-size:18px;margin:0}
 
 /* 부모님 도장 */
 .paper .care rect{fill:#fff3c4;fill-opacity:.88;stroke-width:3}.paper .care text{fill:var(--red);stroke:none;font:700 19px "Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;text-anchor:middle}

@@ -2,7 +2,10 @@
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const CELLS = 5;       // O/X 칸 수 = 풀 수 있는 횟수
-const HINT_AFTER = 3;  // 이만큼 틀리면 힌트를 쓸 수 있다
+const MAIN = 'course';  // 만점왕 배분표의 이름. 처음부터 쓰던 값이라 바꾸지 않는다
+const HINT_AFTER = 2;  // 쎈 C단계 문제를 이만큼 틀리면 힌트를 쓸 수 있다. 다른 문제에는 힌트가 없다
+const HINT_PER = 2;    // 단원마다 생기는 힌트 수. 남으면 다음 단원에 쓴다
+const HINT_MORE = 2;   // 힌트를 쓴 뒤에 더 풀 수 있는 횟수
 const REPEAT = 2;      // 한 분량에서 같은 실수가 이만큼 나오면 부모님께 알린다
 const STAR_AFTER = 3;  // 한 문제를 이만큼 틀리면 별표 도장을 찍을지 부모님께 알린다
 const PITCH = 34;      // 앱이 그려 넣는 칸의 크기(문제지 그림 기준)
@@ -30,10 +33,10 @@ const Store = (() => {
   };
 })();
 
-// course: 배분표(단원별 하루 분량), round: 몇 차인지, begin: 앱으로 시작한 날(그 앞은 종이로 끝낸 날)
+// courses: 문제집마다의 배분표 { name, units: 단원별 하루 분량, round: 몇 차인지, begin: 앱으로 시작한 날(그 앞은 종이로 끝낸 날), first: 힌트를 세기 시작한 단원(1차 1단원이 0) }, spent: 배분표마다 쓴 힌트 수
 // books: 문제집들, log: 항목별 시도(지난 회차 포함), past: 지난 회차까지의 시도 수, read: 읽은 개념 쪽, plan: 부모님이 정한 분량(문제집별), hints: 준 힌트(항목별)
 // days: 날짜별로 한 일, wait: 채점을 못 해 사진을 맡겨 둔 분량, note: 엄마의 한마디, phone: 문자 받을 번호, backup: 마지막 백업 때
-const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, days: {}, wait: {}, note: '', phone: '', backup: 0, key: '', pin: '', course: null, round: 1, begin: null };
+const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, days: {}, wait: {}, note: '', phone: '', backup: 0, key: '', pin: '', courses: {}, spent: {} };
 let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], list: false, error: null, park: false, folds: {}, day: null, album: [], proof: [] };
 
 const save = (...ks) => Promise.all(ks.map(k => Store.set(k, S[k])));
@@ -47,7 +50,12 @@ const logOf = x => S.log[x.id] || [];
 const tries = x => logOf(x).slice(S.past[x.id] || 0);  // 이번 회차에 푼 것
 const isRight = x => tries(x).some(t => t.r === 'O');
 const isAsked = x => { const t = tries(x).at(-1); return !!t && t.r === 'X' && !!t.ask; };  // 아이가 채점을 확인해 달라고 한 문제
-const isOut = x => !isRight(x) && !isAsked(x) && tries(x).length >= CELLS;
+// 다섯 번 풀었거나, 힌트를 쓴 뒤 두 번 더 틀린 문제. 부모님과 함께 본다.
+const isOut = x => {
+  if (isRight(x) || isAsked(x)) return false;
+  const t = tries(x), h = t.findIndex(y => y.r === 'H');
+  return h < 0 ? t.length >= CELLS : t.slice(h + 1).length >= HINT_MORE;
+};
 const isOpen = x => !isRight(x) && !isOut(x);
 const wrongs = x => tries(x).filter(t => t.r === 'X');
 const solved = p => itemsOf(p).every(isRight);
@@ -107,7 +115,7 @@ async function unstamp(id) {
 const bookKey = b => b.problems[0].id;
 const pagesOf = b => [...new Set(b.problems.map(p => p.page))];
 const label = (b, id) => b.pages[id].label;
-const labelAt = (b, id) => { const at = pageAt(b, id); return (at.book === b ? '' : '실전책 ') + label(at.book, at.id); };
+const labelAt = (b, id) => { const at = pageAt(b, id); return (at.book !== b && at.book.title.startsWith('실전책') ? '실전책 ' : '') + label(at.book, at.id); };
 // 문제 앞에서 읽을 개념 쪽. 바로 뒤 문제 쪽에 붙어 다닌다.
 const readsOf = (b, id) => (b.pages[id].reads || []).filter(r => b.pages[r]);
 const spanOf = (b, ids) => { const all = ids.flatMap(id => [...readsOf(b, id), id]); return all.length > 1 ? `${label(b, all[0]).replace('쪽', '')}~${label(b, all[all.length - 1])}` : all.length ? label(b, all[0]) : ''; };
@@ -153,49 +161,69 @@ function groupsOf(b) {
   return out;
 }
 
-const testName = ps => ps.length ? `서술형 ${ps.map(p => +p.no).join(', ')}번` : '';
+const TAILS = { C: '응용', H: 'HIGH LEVEL' };  // 하루 끝에 따로 붙는 문제. C는 쎈, H는 최상위
+const testName = ps => ps.length ? `${TAILS[ps[0].level] || '서술형'} ${ps.map(p => +p.no).join(', ')}번` : '';
 
 /* ---------- 배분표 ----------
-   단원마다 개념책 쪽, 실전책 쪽을 차례로 늘어놓고 배분표의 쪽수만큼 하루씩 끊는다. 서술형 평가는 정한 문항 수만큼 하루 끝에 붙는다. */
+   문제집마다 하나씩 있다. 단원의 쪽을 차례로 늘어놓고 배분표의 쪽수만큼 하루씩 끊는다. 만점왕의 서술형 평가, 쎈의 C단계, 최상위의 HIGH LEVEL은 정한 문항 수만큼 하루 끝에 붙는다.
+   최상위는 하루에 BASIC, TOPIC, LEVEL UP을 조금씩 푼다. 그래서 문제집 파일에 쪽이 푸는 차례대로 들어 있다(책의 쪽 순서가 아니다).
+   link가 있는 단원의 첫날은 앞 단원의 마지막 날과 하루로 묶는다. */
 const byKey = k => S.books.find(b => bookKey(b) === k);
-const course = () => S.course?.units.every(u => byKey(u.main) && byKey(u.test)) ? S.course : null;
-const inCourse = b => !!course()?.units.some(u => u.main === bookKey(b) || u.test === bookKey(b));
+const course = id => S.courses[id]?.units.every(u => byKey(u.main) && (!u.test || byKey(u.test))) ? S.courses[id] : null;
+const courses = () => Object.keys(S.courses).filter(course).sort((a, b) => (b === MAIN) - (a === MAIN));
+const inCourse = b => courses().some(id => course(id).units.some(u => u.main === bookKey(b) || u.test === bookKey(b)));
 const shareOf = (u, r) => u.rounds[Math.min(r, u.rounds.length) - 1];
 const sum = ns => ns.reduce((a, n) => a + n, 0);
+const isHard = p => p.level === 'C';  // 힌트를 쓸 수 있는 문제
+const isTail = p => !!TAILS[p.level];
+const lastOf = u => u.test ? byKey(u.test).problems.filter(isTest) : byKey(u.main).problems.filter(isTail);  // 하루 끝에 붙는 문제
 
 // 단원의 쪽을 순서대로. 실전책의 핵심 복습은 쪽수에 세지 않고 쪽지 시험 앞에 붙인다.
 function pagesIn(u) {
-  const m = byKey(u.main), t = byKey(u.test);
-  return [...pagesOf(m).flatMap(id => [...readsOf(m, id).map(r => ({ ids: [r], reads: [r] })), { ids: [id], reads: [], page: id }]),
-    ...[...new Set(t.problems.filter(p => !isTest(p)).map(p => p.page))].map(id => { const rs = readsOf(t, id).map(r => u.test + '/' + r); return { ids: [...rs, u.test + '/' + id], reads: rs, page: u.test + '/' + id }; })];
+  const m = byKey(u.main), t = u.test && byKey(u.test), own = new Set(m.problems.filter(p => !isTail(p)).map(p => p.page));
+  return [...pagesOf(m).filter(id => own.has(id)).flatMap(id => [...readsOf(m, id).map(r => ({ ids: [r], reads: [r] })), { ids: [id], reads: [], page: id }]),
+    ...(t ? [...new Set(t.problems.filter(p => !isTest(p)).map(p => p.page))].map(id => { const rs = readsOf(t, id).map(r => u.test + '/' + r); return { ids: [...rs, u.test + '/' + id], reads: rs, page: u.test + '/' + id }; }) : [])];
 }
 
-function daysOf(c, r) {
-  return c.units.flatMap((u, ui) => {
-    const m = byKey(u.main), t = byKey(u.test), pages = pagesIn(u), tests = t.problems.filter(isTest), share = shareOf(u, r);
-    return share.pages.map((n, di) => {
-      const end = di === share.pages.length - 1, part = pages.splice(0, end ? pages.length : n), essays = tests.splice(0, end ? tests.length : share.essays[di] || 0);
-      const own = part.filter(x => x.page).flatMap(({ page }) => {
-        const at = pageAt(m, page);
-        return at.book.problems.filter(p => p.page === at.id && !(at.book === t && isTest(p))).map(p => ({ ...p, page, pageLabel: labelAt(m, page) }));
-      });
-      const nos = own.map(p => p.no), twice = new Set(nos).size < nos.length;
-      const last = essays.map(p => ({ ...p, page: u.test + '/' + p.page, pageLabel: '서술형 ' + label(t, p.page), name: '서술형 ' + p.no }));
-      const ids = part.flatMap(x => x.ids), reads = part.flatMap(x => x.reads), problems = [...own.map(p => ({ ...p, name: twice ? `${p.pageLabel} ${p.no}` : p.no })), ...last];
-      const span = (list, head) => { const ls = list.map(id => label(pageAt(m, id).book, pageAt(m, id).id)); return ls.length ? head + (ls.length > 1 ? `${ls[0].replace('쪽', '')}~${ls.at(-1)}` : ls[0]) : ''; };
-      const counted = part.map(x => x.page || x.ids[0]), b = S.begin;
-      return { id: `day/${r}/${ui}/${di}`, flow: 'course', unit: ui, day: di, name: `${r}차 ${u.name} ${di + 1}일차`, book: m, reads, twice, tests: last, extra: [], basePages: [], problems,
-        before: !!b && b.round === r && (ui < b.unit || (ui === b.unit && di < b.day)),
-        range: [span(counted.filter(id => !id.includes('/')), ''), span(counted.filter(id => id.includes('/')), '실전책 '), testName(last)].filter(Boolean).join(' + '),
-        title: [...new Set([...reads.map(id => { const at = pageAt(m, id); return at.book.pages[at.id].title; }), ...problems.map(p => p.title)])].join(', '),
-        pages: [...new Set([...ids, ...last.map(p => p.page)])] };
+function daysOf(cid) {
+  const c = course(cid), r = c.round, b = c.begin, days = [], many = courses().length > 1;
+  c.units.forEach((u, ui) => {
+    const pages = pagesIn(u), tests = lastOf(u), share = shareOf(u, r);
+    share.pages.forEach((n, di) => {
+      const end = di === share.pages.length - 1, piece = { u, ui, di, part: pages.splice(0, end ? pages.length : n), tests: tests.splice(0, end ? tests.length : share.essays[di] || 0) };
+      if (!di && share.link && days.length) days.at(-1).push(piece); else days.push([piece]);
     });
+  });
+  return days.map((pieces, n) => {
+    const m = byKey(pieces[0].u.main), { ui, di } = pieces[0];
+    const ref = (u, id) => u.main === bookKey(m) || id.includes('/') ? id : u.main + '/' + id;  // 묶은 날의 둘째 단원은 다른 책이다
+    // 최상위는 하루에 떨어진 쪽을 풀어서, 이어진 쪽끼리 묶어 적는다.
+    const runs = ids => ids.reduce((a, id) => { const n = parseInt(label(pageAt(m, id).book, pageAt(m, id).id)), last = a.at(-1); if (last && last.n + 1 === n) { last.ids.push(id); last.n = n; } else a.push({ ids: [id], n }); return a; }, []).map(x => span(x.ids, '')).join(', ');
+    const span = (list, head) => { const ls = list.map(id => label(pageAt(m, id).book, pageAt(m, id).id)); return ls.length ? head + (ls.length > 1 ? `${ls[0].replace('쪽', '')}~${ls.at(-1)}` : ls[0]) : ''; };
+    const made = pieces.map(({ u, ui, part, tests }) => {
+      const own = part.filter(x => x.page).flatMap(x => {
+        const page = ref(u, x.page), at = pageAt(m, page);
+        return at.book.problems.filter(p => p.page === at.id && !isTail(p) && !(u.test && at.book === byKey(u.test) && isTest(p))).map(p => ({ ...p, unit: ui, page, pageLabel: labelAt(m, page) }));
+      });
+      const last = tests.map(p => u.test ? { ...p, unit: ui, page: u.test + '/' + p.page, pageLabel: '서술형 ' + label(byKey(u.test), p.page), name: '서술형 ' + p.no } : { ...p, unit: ui, page: ref(u, p.page), pageLabel: label(byKey(u.main), p.page), name: p.no });
+      const counted = part.map(x => x.page || x.ids[0]), inTest = id => !!u.test && id.startsWith(u.test + '/');
+      return { own, last, ids: part.flatMap(x => x.ids).map(id => ref(u, id)), reads: part.flatMap(x => x.reads).map(id => ref(u, id)),
+        range: [(lastOf(u)[0]?.level === 'H' ? runs : span)(counted.filter(id => !inTest(id)).map(id => ref(u, id)), ''), span(counted.filter(inTest), '실전책 '), testName(last)] };
+    });
+    const nos = made.flatMap(x => [...x.own, ...x.last.filter(isTail)].map(p => p.no)), twice = new Set(nos).size < nos.length, reads = made.flatMap(x => x.reads);
+    const problems = made.flatMap(x => [...x.own, ...x.last].map(p => p.name && !isTail(p) ? p : { ...p, name: twice ? `${p.pageLabel} ${p.no}` : p.no }));
+    const no = c.running ? n + 1 : di + 1;  // 쎈과 최상위의 일차는 단원이 바뀌어도 이어서 센다
+    return { id: `${cid === MAIN ? 'day' : 'day:' + cid}/${r}/${ui}/${di}`, flow: cid, unit: ui, units: pieces.map(x => x.ui), day: di, dayNo: no,
+      name: `${many ? c.name + ' ' : ''}${r}차 ${pieces.map(x => x.u.name).join('·')} ${no}일차`, book: m, reads, twice, tests: made.flatMap(x => x.last), extra: [], basePages: [], problems,
+      before: !!b && b.round === r && pieces.every(x => x.ui < b.unit || (x.ui === b.unit && x.di < b.day)),
+      range: made.flatMap(x => x.range).filter(Boolean).join(' + '),
+      title: [...new Set([...reads.map(id => { const at = pageAt(m, id); return at.book.pages[at.id].title; }), ...problems.map(p => p.title)])].join(', '),
+      pages: [...new Set(made.flatMap(x => [...x.ids, ...x.last.map(p => p.page)]))] };
   });
 }
 
 function sets() {
-  const c = course();
-  return [...(c ? daysOf(c, S.round) : []), ...bookSets(S.books.filter(b => !inCourse(b)))];
+  return [...courses().flatMap(daysOf), ...bookSets(S.books.filter(b => !inCourse(b)))];
 }
 
 function bookSets(books) {
@@ -211,7 +239,7 @@ function bookSets(books) {
       problems: [...ps.map(p => ({ ...p, pageLabel: label(b, p.page), name: twice ? `${label(b, p.page)} ${p.no}` : p.no })), ...tests.map(p => ({ ...p, name: '서술형 ' + p.no }))] };
   }));
 }
-// 흐름(flow): 차례로 이어서 푸는 묶음. 배분표 전체가 하나이고, 배분표에 없는 문제집은 저마다 하나다.
+// 흐름(flow): 차례로 이어서 푸는 묶음. 배분표마다 하나이고, 배분표에 없는 문제집은 저마다 하나다.
 // 사진을 맡겨 둔 분량은 건너뛰고, 그것만 남으면 그 분량을 고른다.
 const firstOf = (all, flow) => { const left = all.filter(s => s.flow === flow && !isDone(s)); return left.find(s => !isParked(s)) || left[0]; };
 const nextSet = flow => firstOf(sets(), flow);
@@ -227,9 +255,18 @@ const readKey = (s, id) => { const at = pageAt(s.book, id); return bookKey(at.bo
 const toRead = s => begun(s) ? [] : s.reads.filter(id => !S.read[readKey(s, id)]);
 const howMuch = s => `${s.reads.length ? '개념 읽기와 ' : ''}${s.problems.length}문제`;
 
-/* ---------- 힌트를 쓸 수 있는지 ---------- */
-const hintUsed = s => allItems(s).find(x => S.hints[x.id]);
-const mayHint = (s, x) => isOpen(x) && wrongs(x).length >= HINT_AFTER && !hintUsed(s);
+/* ---------- 힌트를 쓸 수 있는지 ----------
+   쎈의 C단계에만 있다. 앱으로 시작한 단원부터 HINT_PER개씩 생기고 남으면 저축된다(종이로 끝낸 단원의 것은 없다). 한 문제에 하나만 쓰고, 쓰면 칸에 H를 적는다. */
+const hasHints = s => s.problems.some(isHard);
+function hintsLeft(flow, unit = 0) {
+  const c = course(flow);
+  if (!c) return 0;
+  const seen = sets().filter(s => s.flow === flow).flatMap(s => s.before ? s.units : s.problems.filter(p => itemsOf(p).some(x => tries(x).length)).map(p => p.unit));
+  return Math.max(0, HINT_PER * ((c.round - 1) * c.units.length + Math.max(unit, ...seen) + 1 - (c.first || 0)) - (S.spent[flow] || 0));
+}
+const unitsIn = s => Math.max(...s.problems.map(p => p.unit ?? 0));
+const wantsHint = x => isHard(x.p) && isOpen(x) && wrongs(x).length >= HINT_AFTER && !itemsOf(x.p).some(y => S.hints[y.id]);
+const mayHint = (s, x) => wantsHint(x) && hintsLeft(s.flow, x.p.unit) > 0;
 const canHint = (s, x) => mayHint(s, x) && !isAsked(x);
 
 /* ---------- 문제지 위의 칸과 O/X ---------- */
@@ -257,7 +294,7 @@ function grid(x) {
 function mark(x, i, r, fresh) {
   const [cx, cy, k, extra] = spot(x, i);
   const cell = extra ? `<g class="grid"><rect x="${cx - EXTRA / 2}" y="${cy - EXTRA / 2}" width="${EXTRA}" height="${EXTRA}"/></g>` : '';
-  const shape = r === 'O'
+  const shape = r === 'H' ? '<path d="M-17-21V21M17-21V21M-17 0H17"/>' : r === 'O'
     ? '<path d="M4-23C-14-26-25-12-23 3-21 18-7 25 8 21 22 17 27 1 20-12 15-21 5-25-6-21"/>'
     : '<path d="M-19-20C-8-8 6 6 20 21M20-21C8-8-7 6-20 20"/>';
   return cell + `<g transform="translate(${+cx} ${+cy}) scale(${k})"><g${fresh ? ' class="pop"' : ''}>${shape}</g></g>`;
@@ -265,8 +302,9 @@ function mark(x, i, r, fresh) {
 
 // 하위 문제가 있는 번호의 도장 칸에는 전체 결과를 쓴다. 하위 문제가 모두 맞은 회차에 O가 된다.
 function whole(p) {
-  const xs = itemsOf(p), n = Math.max(...xs.map(x => tries(x).length)), out = [];
-  for (let i = 0; i < n && out[out.length - 1] !== 'O'; i++) out.push(xs.every(x => tries(x).slice(0, i + 1).some(t => t.r === 'O')) ? 'O' : 'X');
+  const xs = itemsOf(p), done = xs.map(x => tries(x).filter(t => t.r !== 'H')), n = Math.max(...done.map(t => t.length)), out = [];
+  for (let i = 0; i < n && out[out.length - 1] !== 'O'; i++) out.push(done.every(ts => ts.slice(0, i + 1).some(t => t.r === 'O')) ? 'O' : 'X');
+  for (const x of xs) { const h = tries(x).findIndex(t => t.r === 'H'); if (h >= 0) out.splice(h, 0, 'H'); }
   return out;
 }
 
@@ -311,11 +349,11 @@ function pageView(set, id) {
 
 /* ---------- 푸는 화면 ---------- */
 function rowView(set, x) {
-  const t = tries(x), last = t[t.length - 1], note = view.notes[x.id], h = S.hints[x.id];
-  const boxes = Array.from({ length: CELLS }, (_, i) => `<i class="${t[i] ? (t[i].r === 'O' ? 'o' : 'x') : ''}">${t[i] ? t[i].r : ''}</i>`).join('');
+  const t = tries(x), last = t.filter(y => y.r !== 'H').at(-1), note = view.notes[x.id], h = S.hints[x.id];
+  const boxes = Array.from({ length: Math.max(CELLS, t.length) }, (_, i) => `<i class="${t[i] ? t[i].r.toLowerCase() : ''}">${t[i] ? t[i].r : ''}</i>`).join('');
   const msg = [];
   if (isAsked(x)) msg.push('부모님께 확인을 부탁했어요.');
-  if (isOut(x)) msg.push('다섯 번 풀었어요. 부모님과 함께 봐요.');
+  if (isOut(x)) msg.push(h ? '힌트를 보고도 어려웠던 문제예요. 엄마와 함께 봐요.' : '다섯 번 풀었어요. 부모님과 함께 봐요.');
   if (note === 'not_found') msg.push('사진에서 못 찾았어요. 다시 찍어 주세요.');
   else if (note === 'other_problem') msg.push('다른 쪽 문제를 푼 것 같아요. 쪽수와 번호를 확인해 주세요.');
   else if (note === 'unreadable') msg.push('글씨가 잘 안 보였어요. 다시 찍어 주세요.');
@@ -326,9 +364,9 @@ function rowView(set, x) {
   const got = stampsOf(x), seal = k => got.includes(k) ? `<b class="seal ${k}">${k === 'star' ? '<span aria-label="별표">★</span>' : STAMPS[k].name}</b>` : '';
   const stamps = got.map(k => `<p class="say">${STAMPS[k].say}</p>`).join('');
   const hint = h ? `<div class="hint"><b>힌트</b><p>${esc(h.text)}</p>${view.parent && h.work ? `<small>풀이를 본 내용: ${esc(h.work)}</small>` : ''}</div>`
-    : canHint(set, x) && !view.busy ? `<button class="ask" data-hint="${esc(x.id)}">힌트 받기</button>` : '';
+    : canHint(set, x) && !view.busy ? `<button class="ask" data-hint="${esc(x.id)}">힌트 쓰기 (${hintsLeft(set.flow, x.p.unit)}개 남음)</button>` : '';
   const id = esc(x.id);
-  const doubt = view.parent || view.busy || last?.r !== 'X' || last.checked ? '' : `<button class="doubt" data-ask="${id}">${last.ask ? '확인받지 않고 다시 풀게요' : last.read ? '내가 쓴 답과 달라요' : '채점을 확인해 주세요'}</button>`;
+  const doubt = view.parent || view.busy || t.at(-1)?.r !== 'X' || last.checked ? '' : `<button class="doubt" data-ask="${id}">${last.ask ? '확인받지 않고 다시 풀게요' : last.read ? '내가 쓴 답과 달라요' : '채점을 확인해 주세요'}</button>`;
   const fix = view.parent ? `<div class="fix"><button data-fix="O" data-id="${id}">O로</button><button data-fix="X" data-id="${id}">X로</button><button data-fix="del" data-id="${id}">마지막 지우기</button>${h ? `<button data-fix="hint" data-id="${id}">힌트 지우기</button>` : ''}${got.length ? `<button data-unstamp="${id}">도장 지우기</button>` : ''}<button data-fix="show" data-id="${id}">정답 보기</button></div>` : '';
   return `<li class="${isRight(x) ? 'right' : ''}"><span class="name"><span>${seal('star')}<button class="num" data-jump="${id}" aria-label="${esc(x.name)} 문제 보기">${esc(x.name)}</button></span>${seal('care')}</span><span class="cells" aria-label="${t.map(y => y.r).join(' ') || '아직 안 풀었어요'}">${boxes}</span>${msg.length ? `<p>${esc(msg.join('\n'))}</p>` : ''}${stamps}${doubt}${hint}${fix}</li>`;
 }
@@ -375,7 +413,7 @@ const stateOf = m => m.done ? '끝' : m.parked ? '사진 맡김, 채점 기다�
 function linesOf(r) {
   const m = r.sum, left = m.total - m.once - m.fixed, some = (t, xs) => xs?.length ? [`${t}: ${xs.join(', ')}`] : [];
   return [`${clock(r.from)}~${clock(r.to)}`, ...(m.begun ? [`${m.total}문제 중 한 번에 맞힘 ${m.once}, 고쳐서 맞힘 ${m.fixed}${left ? `, 남음 ${left}` : ''}`] : [`${m.total}문제`]),
-    ...some('두 번 이상 틀림', m.hard), ...some('다섯 번 틀림', m.out), ...some('힌트 씀', m.hint), ...some('확인할 문제', m.asked),
+    ...some('두 번 이상 틀림', m.hard), ...some('엄마와 함께 볼 문제', m.out), ...some('힌트 씀', m.hint), ...some('확인할 문제', m.asked),
     ...some('주의 도장 확인(같은 실수 반복)', m.care), ...some('별표 도장 확인(3번 이상 틀림)', m.star)];
 }
 const report = k => [`[수학] ${dayName(k)}`, ...dayRows(k).map(r => `\n${r.name} ${stateOf(r.sum)}\n${r.range}\n${linesOf(r).join('\n')}`)].join('\n');
@@ -397,21 +435,24 @@ function guide(set) {
   if (!left.length) {
     const out = allItems(set).filter(isOut).length, next = nextSet(set.flow);
     return (out || asked ? `<h2>이번 분량 끝!</h2>${out ? `<p>${out}개는 부모님과 함께 봐요.</p>` : ''}${asked ? `<p>${asked}개는 부모님이 집에 오시면 확인해 주실 거예요. 연습장을 잘 두어요.</p>` : ''}` : '<h2>모두 맞았어요!</h2>') + (set.before ? '' : praise(set))
-      + (next ? `<button class="main" data-open="${esc(next.id)}">다음 분량 하기</button><p>다음은 ${esc(next.range)}, ${howMuch(next)}예요.</p>` : set.flow === 'course' ? roundButton() : '')
+      + (next ? `<button class="main" data-open="${esc(next.id)}">다음 분량 하기</button><p>다음은 ${esc(next.range)}, ${howMuch(next)}예요.</p>` : course(set.flow) ? roundButton(set.flow) : '')
       + (set.before ? '' : smsLink()) + (asked ? '' : '<button class="sub" data-act="again">이 분량 다시 풀기</button>');
   }
   const books = toRead(set);
   if (books.length) return `<h2>먼저 개념을 읽어요</h2><p>${esc(books.map(id => labelAt(set.book, id)).join(', '))}을 천천히 읽어요. 중요한 곳은 필기하기를 눌러 표시해도 돼요.</p><button class="main" data-act="read">다 읽었어요</button>`;
-  if (!begun(set)) return `<h2>연습장에 ${set.problems.length}문제를 풀어요</h2><p>${esc(set.range)}이에요. ${num}를 꼭 쓰고, (1), (2)가 있으면 그것도 써요. 다 풀면 글씨가 잘 보이게 사진을 찍어요.</p>${set.tests.length ? `<p>맨 끝의 서술형은 <strong>${esc(testName(set.tests).replace('서술형 ', ''))}만</strong> 풀어요. 번호 앞에 '서술형'이라고 쓰고, 풀이 과정도 써요.</p>` : ''}`;
+  if (!begun(set)) return `<h2>연습장에 ${set.problems.length}문제를 풀어요</h2><p>${esc(set.range)}이에요. ${num}를 꼭 쓰고, (1), (2)가 있으면 그것도 써요. 다 풀면 글씨가 잘 보이게 사진을 찍어요.</p>${hasHints(set) ? `<p>맨 끝의 응용 문제는 <strong>${esc(testName(set.tests).replace('응용 ', ''))}만</strong> 풀어요. 응용 문제를 두 번 틀리면 힌트를 쓸 수 있어요. 지금 힌트는 ${hintsLeft(set.flow, unitsIn(set))}개예요.</p>` : set.tests.some(isTail) ? `<p>맨 끝의 HIGH LEVEL은 <strong>${esc(testName(set.tests).replace('HIGH LEVEL ', ''))}만</strong> 풀어요.</p>` : set.tests.length ? `<p>맨 끝의 서술형은 <strong>${esc(testName(set.tests).replace('서술형 ', ''))}만</strong> 풀어요. 번호 앞에 '서술형'이라고 쓰고, 풀이 과정도 써요.</p>` : ''}`;
   if (!again.length) return `<h2>다시 찍을 문제</h2><p class="names">${names(first)}</p><p>아직 채점되지 않았어요.</p>`;
-  const hintable = left.filter(x => canHint(set, x)), fixedNow = allItems(set).filter(x => view.fresh[x.id] && isRight(x) && wrongs(x).length).length;
+  const wants = left.filter(x => wantsHint(x) && !isAsked(x)), hintable = wants.filter(x => canHint(set, x)), fixedNow = allItems(set).filter(x => view.fresh[x.id] && isRight(x) && wrongs(x).length).length;
   return `${fixedNow ? `<p class="cheer">${fixedNow}개를 고쳐서 맞혔어요!</p>` : ''}<h2>다시 풀 문제 ${again.length}개</h2><p>아래에서 번호를 누르면 그 문제가 나와요. 연습장 새 자리에 ${num}를 쓰고 풀어요. 다시 푼 곳만 찍으면 돼요.</p>
     ${first.length ? `<p>${names(first)}은 아직 채점되지 않았으니 함께 찍어요.</p>` : ''}
-    ${hintable.length ? '<p>세 번 틀린 문제는 힌트를 받을 수 있어요. 이번 분량에서 딱 한 번이에요.</p>' : ''}`;
+    ${hintable.length ? `<p>${names(hintable)}번에 힌트를 쓸 수 있어요. 남은 힌트는 ${hintsLeft(set.flow, unitsIn(set))}개예요. 안 쓰면 다음 단원에 쓸 수 있어요.</p>` : wants.length ? '<p>힌트를 다 썼어요. 문제를 천천히 다시 읽어 봐요.</p>' : ''}`;
 }
 
 // 1차를 모두 끝내면 2차를 처음부터 시작한다.
-const roundButton = () => sets().some(s => s.flow === 'course' && askedItems(s).length) ? `<p>${S.round}차를 모두 풀었어요! 부모님이 확인할 문제를 봐 주시면 ${S.round + 1}차를 시작할 수 있어요.</p>` : `<p>${S.round}차를 모두 끝냈어요! 이제 ${S.round + 1}차로 처음부터 다시 풀어요.</p><button class="main" data-act="round">${S.round + 1}차 시작하기</button>`;
+const roundButton = flow => {
+  const c = course(flow), r = c.round, who = courses().length > 1 ? c.name + ' ' : '';
+  return sets().some(s => s.flow === flow && askedItems(s).length) ? `<p>${esc(who)}${r}차를 모두 풀었어요! 부모님이 확인할 문제를 봐 주시면 ${r + 1}차를 시작할 수 있어요.</p>` : `<p>${esc(who)}${r}차를 모두 끝냈어요! 이제 ${r + 1}차로 처음부터 다시 풀어요.</p><button class="main" data-act="round" data-flow="${esc(flow)}">${r + 1}차 시작하기</button>`;
+};
 
 // 방금 찍은 사진. 연습장이 여러 쪽이면 더 찍어서 한 번에 채점한다.
 function shotsView() {
@@ -463,35 +504,44 @@ function setScreen(set) {
 function homeScreen() {
   if (!S.books.length) return `<div class="home"><div class="hero"><h1>수학 도우미</h1><p>아직 문제집이 없어요. 부모님이 부모님 메뉴에서 문제집 파일과 API 키를 넣어 주세요.</p>
     ${view.parent ? '' : '<button class="main" data-act="parent">부모님 메뉴</button>'}</div>${view.parent ? parentPanel() : ''}</div>`;
-  const all = sets(), s = nowSet(all), over = course() && !nextSet('course'), finished = all.filter(x => !x.before && isDone(x) && isToday(doneAt(x))).length;
+  const all = sets(), cs = courses(), many = cs.length > 1, s = nowSet(all);
   const asked = sum(all.map(x => askedItems(x).length)), parked = all.filter(isParked);
-  const where = s ? `${s.name}, ${s.range}` : '';
+  const endedToday = f => all.filter(x => (!f || x.flow === f) && !x.before && isDone(x) && isToday(doneAt(x))).length, finished = endedToday();
+  const left = x => `${x.problems.filter(p => itemsOf(p).some(y => isOpen(y) && !isAsked(y))).length}문제 남았어요`;
   let hero;
-  if (over) hero = `<h1>${S.round}차 끝!</h1>${roundButton()}`;
+  // 문제집을 나란히 할 때는 문제집마다 오늘 할 것을 보여 주고 아이가 고른다.
+  if (many) hero = `<h1>오늘 할 것</h1><div class="picks">${[...new Set(all.map(x => x.flow))].map(f => {
+    const x = firstOf(all, f), c = course(f), n = endedToday(f), title = c ? c.name : byKey(f).title;
+    if (!x) return `<div><h2>${esc(title)}</h2>${c ? roundButton(f) : '<p>다 풀었어요.</p>'}</div>`;
+    return `<div><h2>${esc(title)}${n && !begun(x) ? ' <small>오늘 끝!</small>' : ''}</h2><p>${n && !begun(x) ? '다음은 ' : ''}${esc(x.name.replace(title + ' ', ''))}<br>${esc(x.range)}<br>${begun(x) ? left(x) : howMuch(x)}</p>
+      <button class="main" data-open="${esc(x.id)}">${begun(x) ? '이어서 하기' : n ? '더 하기' : '시작하기'}</button></div>`;
+  }).join('')}</div>`;
+  else if (cs.length && !nextSet(cs[0])) hero = `<h1>${course(cs[0]).round}차 끝!</h1>${roundButton(cs[0])}`;
   else if (!s) hero = '<h1>문제집을 다 풀었어요</h1><p>다시 풀고 싶으면 아래에서 분량을 골라요.</p>';
-  else if (finished && !begun(s)) hero = `<h1>오늘 ${finished === 1 ? '분량을' : `${finished}번 분량을`} 끝냈어요</h1><p>더 하고 싶으면 다음 분량을 바로 할 수 있어요. 다음은 ${esc(where)}, ${howMuch(s)}예요.</p>
+  else if (finished && !begun(s)) hero = `<h1>오늘 ${finished === 1 ? '분량을' : `${finished}번 분량을`} 끝냈어요</h1><p>더 하고 싶으면 다음 분량을 바로 할 수 있어요. 다음은 ${esc(`${s.name}, ${s.range}`)}, ${howMuch(s)}예요.</p>
       <button class="main" data-open="${esc(s.id)}">다음 분량 하기</button>`;
-  else hero = `<h1>${finished ? '이번은' : '오늘은'} ${esc(s.range)}</h1><p>${esc(s.name)} · ${begun(s) ? `${s.problems.filter(p => itemsOf(p).some(x => isOpen(x) && !isAsked(x))).length}문제 남았어요` : howMuch(s)}</p>
+  else hero = `<h1>${finished ? '이번은' : '오늘은'} ${esc(s.range)}</h1><p>${esc(s.name)} · ${begun(s) ? left(s) : howMuch(s)}</p>
       <button class="main" data-open="${esc(s.id)}">${begun(s) ? '이어서 하기' : '시작하기'}</button>`;
-  const folds = [...(course()?.units.map((u, i) => ({ id: 'u:' + i, title: u.name, mine: all.filter(x => x.flow === 'course' && x.unit === i), unit: '일' })) || []),
+  const folds = [...cs.flatMap(id => course(id).units.map((u, i) => ({ id: id === MAIN ? 'u:' + i : `u:${id}:${i}`, title: (many ? course(id).name + ' ' : '') + u.name, mine: all.filter(x => x.flow === id && x.units.includes(i)), unit: '일' }))),
     ...S.books.filter(b => !inCourse(b)).map(b => ({ id: 'b:' + bookKey(b), title: b.title, mine: all.filter(x => x.flow === bookKey(b)), unit: '회' }))];
-  const isNow = f => f.mine.some(x => x.id === s?.id), now = folds.filter(isNow), others = folds.filter(f => !isNow(f));
+  const cur = new Set(many ? cs.map(f => firstOf(all, f)?.id) : [s?.id]);
+  const isNow = f => f.mine.some(x => cur.has(x.id)), now = folds.filter(isNow), others = folds.filter(f => !isNow(f));
   const foldView = ({ id, title, mine, unit }) => {
     const next = nextSet(mine[0]?.flow);
     const list = mine.map(x => {
       const done = isDone(x), turn = x.id === next?.id;
-      return `<li><button data-open="${esc(x.id)}" ${done || turn || isParked(x) || view.parent ? '' : 'disabled'}><b>${x.flow === 'course' ? `${x.day + 1}일차` : esc(x.range)}</b><span>${esc(x.flow === 'course' ? x.range : x.title)}</span><em>${x.before ? '' : `${x.problems.filter(solved).length}/${x.problems.length}`}</em><small>${x.before ? '종이로 끝' : isParked(x) ? '채점 기다림' : done && askedItems(x).length ? '확인 기다림' : done ? `${niceDate(doneAt(x))} 끝` : turn ? '할 차례' : '아직'}</small></button></li>`;
+      return `<li><button data-open="${esc(x.id)}" ${done || turn || isParked(x) || view.parent ? '' : 'disabled'}><b>${x.dayNo ? `${x.dayNo}일차` : esc(x.range)}</b><span>${esc(x.dayNo ? x.range : x.title)}</span><em>${x.before ? '' : `${x.problems.filter(solved).length}/${x.problems.length}`}</em><small>${x.before ? '종이로 끝' : isParked(x) ? '채점 기다림' : done && askedItems(x).length ? '확인 기다림' : done ? `${niceDate(doneAt(x))} 끝` : turn ? '할 차례' : '아직'}</small></button></li>`;
     }).join('');
-    return `<details data-fold="${esc(id)}" ${view.folds[id] ?? (mine.some(x => x.id === s?.id) || folds.length === 1) ? 'open' : ''}><summary><b>${esc(title)}</b><small>${mine.filter(isDone).length}/${mine.length}${unit} 끝</small></summary><ul class="sets">${list}</ul></details>`;
+    return `<details data-fold="${esc(id)}" ${view.folds[id] ?? (!many && mine.some(x => cur.has(x.id)) || folds.length === 1) ? 'open' : ''}><summary><b>${esc(title)}</b><small>${mine.filter(isDone).length}/${mine.length}${unit} 끝</small></summary><ul class="sets">${list}</ul></details>`;
   };
   // 지금 하는 단원만 보이고 나머지는 한데 접는다.
-  const books = now.map(foldView).join('') + (now.length && others.length ? `<details class="others" data-fold="others" ${view.folds.others ? 'open' : ''}><summary><b>${course() ? '다른 단원 보기' : '다른 문제집 보기'}</b></summary>${others.map(foldView).join('')}</details>` : others.map(foldView).join(''));
+  const books = now.map(foldView).join('') + (now.length && others.length ? `<details class="others" data-fold="others" ${view.folds.others ? 'open' : ''}><summary><b>${cs.length ? '다른 단원 보기' : '다른 문제집 보기'}</b></summary>${others.map(foldView).join('')}</details>` : others.map(foldView).join(''));
   const late = parked.map(x => `<button class="sub" data-late="${esc(x.id)}">맡겨 둔 사진 채점하기 (${esc(x.name)})</button>`).join('');
   const toStamp = sum(all.map(x => pendingItems(x).length)), fresh = view.parent ? [] : all.filter(x => newStamps(x).length);
   const got = fresh.map(x => `<button class="sub" data-open="${esc(x.id)}">새 도장 보기 (${esc(x.name)})</button>`).join('');
   const extra = late + got + (finished || parked.length ? smsLink() : '');
   return `<div class="home"><div class="hero">${S.note ? `<div class="note"><b>엄마의 한마디</b><p>${esc(S.note)}</p></div>` : ''}${hero}${extra ? `<div class="extra">${extra}</div>` : ''}</div>
-    <section><h2>${course() ? `${S.round}차` : '문제집'}</h2>${books}
+    <section><h2>${many ? '지금 하는 단원' : cs.length ? `${course(cs[0]).round}차` : '문제집'}</h2>${books}
     ${asked ? `<p class="asked">부모님이 확인할 문제가 ${asked}개 있어요.</p>` : ''}
     ${toStamp ? `<p class="asked">부모님이 도장을 확인할 문제가 ${toStamp}개 있어요.</p>` : ''}
     <button class="link" data-act="${view.parent ? 'leave' : 'parent'}">${view.parent ? '부모님 메뉴 닫기' : '부모님 메뉴'}</button></section>
@@ -499,28 +549,28 @@ function homeScreen() {
 }
 /* ---------- 부모님 메뉴 ---------- */
 // 배분표를 고치는 곳
-function courseView() {
-  const c = course(), days = sets().filter(s => s.flow === 'course'), next = nextSet('course');
-  const row = (u, i, r) => `<form class="split days" data-unit="${i}" data-round="${r}"><b>${esc(u.name)}</b>
-    <label>쪽수(모두 ${pagesIn(u).length}) <input id="d${r}-${i}" name="pages" style="width:210px" inputmode="text" value="${shareOf(u, r).pages.join(', ')}" required></label>
-    <label>서술형(모두 ${byKey(u.test).problems.filter(isTest).length}) <input id="e${r}-${i}" name="essays" style="width:160px" inputmode="text" value="${shareOf(u, r).essays.join(', ')}" required></label><button class="sub">저장</button></form>`;
+function courseView(cid) {
+  const c = course(cid), days = sets().filter(s => s.flow === cid), next = nextSet(cid), kind = c.units[0].test ? '서술형' : lastOf(c.units[0])[0]?.level === 'H' ? 'HIGH LEVEL' : '응용(C단계)', r0 = c.round;
+  const row = (u, i, r) => `<form class="split days" data-flow="${esc(cid)}" data-unit="${i}" data-round="${r}"><b>${esc(u.name)}</b>
+    <label>쪽수(모두 ${pagesIn(u).length}) <input id="d${cid}${r}-${i}" name="pages" style="width:210px" inputmode="text" value="${shareOf(u, r).pages.join(', ')}" required></label>
+    <label>${kind}(모두 ${lastOf(u).length}) <input id="e${cid}${r}-${i}" name="essays" style="width:160px" inputmode="text" value="${shareOf(u, r).essays.join(', ')}" required></label><button class="sub">저장</button>${shareOf(u, r).link ? '<small>첫날은 앞 단원의 마지막 날과 하루로 묶입니다.</small>' : ''}</form>`;
   const rounds = Math.max(...c.units.map(u => u.rounds.length));
-  return `<h3>배분표</h3><p>지금 ${S.round}차입니다. ${S.round}차를 모두 끝내면 아이 화면에 "${S.round + 1}차 시작하기"가 나오고 1단원부터 다시 풉니다.</p>
-    ${next ? `<label class="pick">지금 할 곳 <select id="begin">${days.map(s => `<option value="${s.unit}/${s.day}" ${s.id === next.id ? 'selected' : ''}>${esc(`${s.name} (${s.range})`)}</option>`).join('')}</select></label><p>고른 날보다 앞은 "종이로 끝"으로 둡니다. 이미 채점한 기록은 지워지지 않습니다.</p>` : ''}
-    <p>하루 쪽수와 서술형 문항 수를 날짜 순서대로 쉼표로 적습니다. 개념책을 끝낸 뒤 실전책으로 이어집니다.</p>
-    ${Array.from({ length: rounds }, (_, k) => { const id = 'c:' + (k + 1); return `<details class="plan" data-fold="${id}" ${view.folds[id] ? 'open' : ''}><summary><b>${k + 1}차 하루 분량</b><small>${sum(c.units.map(u => shareOf(u, k + 1).pages.length))}일</small></summary>${c.units.map((u, i) => row(u, i, k + 1)).join('')}</details>`; }).join('')}`;
+  return `<h3>${esc(c.name)} 배분표</h3><p>지금 ${r0}차입니다. ${r0}차를 모두 끝내면 아이 화면에 "${r0 + 1}차 시작하기"가 나오고 1단원부터 다시 풉니다.</p>
+    ${next ? `<label class="pick">지금 할 곳 <select data-begin="${esc(cid)}">${days.map(s => `<option value="${s.unit}/${s.day}" ${s.id === next.id ? 'selected' : ''}>${esc(`${s.name} (${s.range})`)}</option>`).join('')}</select></label><p>고른 날보다 앞은 "종이로 끝"으로 둡니다. 이미 채점한 기록은 지워지지 않습니다.</p>` : ''}
+    <p>하루 쪽수와 ${kind} 문항 수를 날짜 순서대로 쉼표로 적습니다.${c.units[0].test ? ' 개념책을 끝낸 뒤 실전책으로 이어집니다.' : ''}</p>
+    ${Array.from({ length: rounds }, (_, k) => { const id = `c:${cid}:${k + 1}`; return `<details class="plan" data-fold="${esc(id)}" ${view.folds[id] ? 'open' : ''}><summary><b>${k + 1}차 하루 분량</b><small>${sum(c.units.map(u => shareOf(u, k + 1).pages.length - (shareOf(u, k + 1).link ? 1 : 0)))}일</small></summary>${c.units.map((u, i) => row(u, i, k + 1)).join('')}</details>`; }).join('')}`;
 }
 
 async function saveDays(form) {
-  const u = S.course.units[form.dataset.unit], r = +form.dataset.round, read = n => form.elements[n].value.split(/[\s,]+/).filter(Boolean).map(Number);
-  const pages = read('pages'), essays = read('essays'), all = pagesIn(u).length, tests = byKey(u.test).problems.filter(isTest).length;
+  const c = S.courses[form.dataset.flow], u = c.units[form.dataset.unit], r = +form.dataset.round, read = n => form.elements[n].value.split(/[\s,]+/).filter(Boolean).map(Number), kind = u.test ? '서술형' : TAILS[lastOf(u)[0]?.level] || '응용';
+  const pages = read('pages'), essays = read('essays'), all = pagesIn(u).length, tests = lastOf(u).length;
   const whole = ns => ns.length && ns.every(n => Number.isInteger(n) && n >= 0);
-  if (!whole(pages) || !whole(essays) || pages.length !== essays.length) return tell('쪽수와 서술형을 같은 날수만큼 숫자로 적어 주세요.');
-  if (pages.some((n, i) => !n && !essays[i])) return tell('쪽수와 서술형이 모두 0인 날이 있습니다.');
+  if (!whole(pages) || !whole(essays) || pages.length !== essays.length) return tell(`쪽수와 ${kind}을 같은 날수만큼 숫자로 적어 주세요.`);
+  if (pages.some((n, i) => !n && !essays[i])) return tell(`쪽수와 ${kind}이 모두 0인 날이 있습니다.`);
   if (sum(pages) !== all) return tell(`쪽수를 더하면 ${sum(pages)}쪽입니다. 모두 ${all}쪽이 되어야 합니다.`);
-  if (sum(essays) !== tests) return tell(`서술형을 더하면 ${sum(essays)}문제입니다. 모두 ${tests}문제가 되어야 합니다.`);
-  u.rounds[r - 1] = { pages, essays }; S.course.edited = true;
-  await save('course'); render(); tell(`${u.name} ${r}차 분량을 저장했습니다.`);
+  if (sum(essays) !== tests) return tell(`${kind}을 더하면 ${sum(essays)}문제입니다. 모두 ${tests}문제가 되어야 합니다.`);
+  u.rounds[r - 1] = { ...u.rounds[r - 1], pages, essays }; c.edited = true;
+  await save('courses'); render(); tell(`${c.name} ${u.name} ${r}차 분량을 저장했습니다.`);
 }
 
 function planView(b, i) {
@@ -547,6 +597,7 @@ function parentPanel() {
   const asked = sets().filter(s => askedItems(s).length);
   const late = sets().filter(isParked), setup = view.folds.setup ?? (!S.key || !S.books.length);
   return `<section class="parent"><h2>부모님 메뉴</h2>
+    ${togetherView()}
     ${stampView()}
     ${dayView()}
     ${asked.length ? `<h3>확인할 문제</h3><p>아이가 채점을 확인해 달라고 한 문제입니다. 열어서 연습장과 견주어 보고, 맞았으면 "O로", 틀렸으면 "X로", 다시 풀게 하려면 "마지막 지우기"를 누르세요. "마지막 지우기"를 누르면 틀린 횟수에서도 빠집니다.</p>${asked.map(s => `<button class="sub" data-open="${esc(s.id)}">${esc(s.name)}: ${esc(askedItems(s).map(x => x.name).join(', '))}</button>`).join('')}` : ''}
@@ -565,12 +616,34 @@ function parentPanel() {
     <h3>문제집</h3>
     <p>${S.books.length ? S.books.map(b => esc(b.title)).join('<br>') : '넣은 문제집이 없습니다.'}</p>
     <button class="sub" data-act="book">문제집 파일 넣기</button>
-    ${course() ? courseView() : ''}
+    ${courses().map(courseView).join('')}
     ${S.books.some(b => !inCourse(b)) ? `<h3>분량 정하기</h3><p>몇 쪽씩 나눌지 정하거나, 쪽을 직접 누르세요. 누른 쪽부터 새 분량이 시작되고, 파란 쪽을 다시 누르면 앞 분량과 합쳐집니다. 개념 쪽은 바로 뒤 문제 쪽과 늘 함께 나옵니다. 개념책은 한 회가 끝날 때마다 실전책의 서술형·논술형 평가가 차례로 이어지고, 0으로 하면 넣지 않습니다. 채점한 기록은 그대로 남습니다.</p>${S.books.map((b, i) => inCourse(b) ? '' : planView(b, i)).join('')}` : ''}
     </div></details>
     <h3>기존 O, X와 다시 풀기</h3><p>문제집에 이미 있던 O, X는 그대로 두고 그다음 칸부터 표시합니다. 끝낸 분량을 열면 "이 분량 다시 풀기"가 있고, 다시 풀어도 표시가 이어집니다. 다섯 칸이 다 차면 옆에 칸을 덧붙입니다.</p>
     <h3>채점 고치기</h3><p>이 메뉴가 열린 동안 위 목록에서 분량을 열면, O, X와 힌트를 고칠 수 있습니다. 정답은 화면에 나오지 않고, 문제마다 있는 "정답 보기"를 눌러야 보입니다. 채점을 시작하면 이 메뉴는 저절로 닫힙니다.</p>
   </section>`;
+}
+
+// 아이가 끝내 못 푼 문제. 풀이 사진과 힌트를 모아 보여 준다.
+const togetherItems = s => allItems(s).filter(x => isOut(x) && !tries(x).at(-1).seen);
+function togetherView() {
+  const rows = sets().flatMap(s => togetherItems(s).map(x => ({ s, x })));
+  if (!rows.length) return '';
+  return `<h3>엄마와 함께 볼 문제</h3><p>힌트를 쓰고 두 번 더 풀었거나 다섯 번 풀었는데도 틀린 문제입니다. 함께 본 뒤 "함께 봤어요"를 누르면 여기에서 사라집니다.</p>
+    ${rows.map(({ s, x }) => {
+      const ats = new Set(wrongs(x).map(t => t.at)), pics = view.proof.map((a, i) => ({ ...a, i })).filter(a => ats.has(a.at)), h = S.hints[x.id];
+      return `<div class="did"><b>${esc(s.name)} · ${esc(x.name)}</b><p>${tries(x).map(t => t.r).join(' ')}</p>
+        ${wrongs(x).map(t => `<p>${niceDate(t.at)} 쓴 답: ${esc(t.read || '없음')}${CAUSES[t.cause] ? ` · ${CAUSES[t.cause]}` : ''}</p>`).join('')}
+        ${h ? `<p>받은 힌트: ${esc(h.text)}</p>${h.work ? `<p>풀이를 본 내용: ${esc(h.work)}</p>` : ''}` : ''}
+        ${pics.length ? `<div class="album">${pics.map(a => `<button data-proof="${a.i}"><img src="${a.url}" alt="연습장 사진"><small>${niceDate(a.at)} ${clock(a.at)}</small></button>`).join('')}</div>` : ''}
+        <div class="line"><button class="sub" data-seen="${esc(x.id)}">함께 봤어요</button><button class="link" data-open="${esc(s.id)}">문제 열어 보기</button></div></div>`;
+    }).join('')}`;
+}
+async function markSeen(id) {
+  if (!view.parent || view.busy) return;
+  const t = [...logOf({ id })];
+  t[t.length - 1] = { ...t.at(-1), seen: true }; S.log[id] = t;
+  await save('log'); render();
 }
 
 // 도장을 찍을지 확인할 문제. 까닭은 앱이 짐작한 것이므로 부모님이 사진을 보고 정한다.
@@ -590,7 +663,7 @@ function stampView() {
         <button class="link" data-open="${esc(s.id)}">문제 열어 보기</button></div>`;
     }).join('')}`;
 }
-const proofTimes = () => new Set(sets().flatMap(s => pendingItems(s).flatMap(x => misses(x).map(t => t.at))));
+const proofTimes = () => new Set(sets().flatMap(s => [...pendingItems(s).flatMap(misses), ...togetherItems(s).flatMap(wrongs)].map(t => t.at)));
 async function loadProof() {
   const list = [];
   try { for (const at of proofTimes()) for (const f of (await Store.get('done/' + at))?.frames || []) list.push({ at, file: f }); } catch (e) { console.error('proof', e); }
@@ -623,11 +696,13 @@ async function loadAlbum() {
 }
 
 /* ---------- 백업 ---------- */
-const BACKUP = ['log', 'past', 'read', 'plan', 'hints', 'days', 'note', 'course', 'round', 'begin'];
+const BACKUP = ['log', 'past', 'read', 'plan', 'hints', 'days', 'note', 'courses', 'spent'];
+// 배분표가 하나뿐이던 때의 기록을 지금 모양으로 옮긴다.
+const fromOld = d => d.courses ? d : { ...d, spent: {}, courses: d.course ? { [MAIN]: { name: '만점왕', units: d.course.units, edited: !!d.course.edited, round: d.round || 1, begin: d.begin || null } } : {} };
 async function makeBackup() {
   const ink = {};
   for (const k of await Store.keys()) if (String(k).startsWith('ink-')) ink[k] = await Store.get(k);
-  return { kind: 'math-helper-backup', version: 1, at: Date.now(), data: Object.fromEntries(BACKUP.map(k => [k, S[k]])), ink };
+  return { kind: 'math-helper-backup', version: 2, at: Date.now(), data: Object.fromEntries(BACKUP.map(k => [k, S[k]])), ink };
 }
 async function saveBackup() {
   const file = new File([JSON.stringify(await makeBackup())], `수학기록_${dayKey()}.json`, { type: 'application/json' });
@@ -645,17 +720,18 @@ async function saveBackup() {
 }
 function validBackup(b) {
   const d = b?.data, map = v => !!v && typeof v === 'object' && !Array.isArray(v), num = Number.isFinite;
-  return b?.kind === 'math-helper-backup' && b.version === 1 && num(b.at) && map(d) && map(b.ink) && ['log', 'past', 'read', 'plan', 'hints', 'days'].every(k => map(d[k]))
-    && Object.values(d.log).every(t => Array.isArray(t) && t.every(x => (x.r === 'O' || x.r === 'X') && num(x.at)))
+  return b?.kind === 'math-helper-backup' && (b.version === 1 || b.version === 2) && num(b.at) && map(d) && map(b.ink) && ['log', 'past', 'read', 'plan', 'hints', 'days', 'courses', 'spent'].every(k => map(d[k]))
+    && Object.values(d.log).every(t => Array.isArray(t) && t.every(x => ['O', 'X', 'H'].includes(x.r) && num(x.at)))
     && Object.entries(d.days).every(([k, v]) => /^\d{4}-\d\d-\d\d$/.test(k) && map(v.sets) && Object.values(v.sets).every(r => num(r.from) && num(r.to) && map(r.sum)))
-    && Object.values(b.ink).every(Array.isArray) && typeof d.note === 'string' && num(d.round)
-    && (d.course === null || d.course.units.every(u => u.rounds.every(r => [...r.pages, ...r.essays].every(num))));
+    && Object.values(b.ink).every(Array.isArray) && typeof d.note === 'string' && Object.values(d.spent).every(num)
+    && Object.values(d.courses).every(c => num(c.round) && c.units.every(u => u.rounds.every(r => [...r.pages, ...r.essays].every(num))));
 }
 async function restoreBackup(file) {
   let b, ok = false;
-  try { b = JSON.parse(await file.text()); ok = validBackup(b); } catch (e) { /* 아래에서 안내 */ }
+  try { b = JSON.parse(await file.text()); b.data = fromOld(b.data); ok = validBackup(b); } catch (e) { /* 아래에서 안내 */ }
   if (!ok) return tell('백업 파일이 아니거나 내용이 깨져 있습니다. 기록은 그대로입니다.');
   if (!await ask(`<h2>${niceDate(b.at)} 백업으로 되살리기</h2><p>지금 이 패드의 O, X와 필기, 분량이 백업한 때의 것으로 바뀝니다. 그 뒤에 푼 기록은 사라집니다.</p>${BUTTONS}`)) return;
+  b.data.courses = { ...S.courses, ...b.data.courses };  // 백업한 뒤에 넣은 문제집의 배분표는 남긴다
   for (const k of BACKUP) S[k] = b.data[k];
   S.wait = {};
   await save(...BACKUP, 'wait');
@@ -740,7 +816,7 @@ function validBook(b) {
 }
 
 async function addBooks(files) {
-  const added = [], bad = [];
+  const added = [], bad = [], came = [], had = S.courses;
   for (const file of files) {
     // 파일 하나에 문제집 하나가 있거나, 여러 문제집이 묶여 있다.
     let list = [], plan;
@@ -754,20 +830,21 @@ async function addBooks(files) {
     }
     if (plan?.units?.length) {
       // 부모님이 고친 분량과 지금 할 곳은 파일을 다시 넣어도 그대로 둔다.
-      if (!S.course?.edited) S.course = { units: plan.units };
-      if (!S.begin) { S.begin = plan.begin; S.round = plan.begin.round; }
+      const cid = plan.id || MAIN, old = S.courses[cid];
+      S.courses = { ...S.courses, [cid]: { name: plan.name || '만점왕', running: !!plan.running, units: old?.edited ? old.units : plan.units, edited: !!old?.edited, round: old?.round ?? plan.begin.round, begin: old?.begin ?? plan.begin, first: old?.first ?? (plan.begin.round - 1) * plan.units.length + plan.begin.unit } };
+      came.push(cid);
     }
   }
   if (added.length) {
     S.books.sort((a, b) => a.title.localeCompare(b.title, 'ko', { numeric: true }));
-    try { await save('books', 'course', 'round', 'begin'); } catch (e) {
-      console.error(e); S.books = (await Store.get('books') || []).filter(validBook); render();
+    try { await save('books', 'courses'); } catch (e) {
+      console.error(e); S.courses = had; S.books = (await Store.get('books') || []).filter(validBook); render();
       return tell('패드에 저장할 자리가 모자랍니다. 자리를 비우고 다시 넣어 주세요.');
     }
     navigator.storage?.persist?.().catch(() => {});
   }
   render();
-  tell([...added.map(b => `${b.title}: ${pagesOf(b).length}쪽, ${b.problems.length}문제`), added.length ? `문제집을 넣었습니다. ${course() ? `배분표도 들어 있습니다. 지금 할 곳은 ${nextSet('course')?.name || '다음 차'}입니다.` : '분량은 부모님 메뉴에서 정할 수 있습니다.'}` : '',
+  tell([...added.map(b => `${b.title}: ${pagesOf(b).length}쪽, ${b.problems.length}문제`), added.length ? `문제집을 넣었습니다. ${came.some(course) ? `배분표도 들어 있습니다. 지금 할 곳은 ${came.filter(course).map(f => nextSet(f)?.name || '다음 차').join(', ')}입니다.` : '분량은 부모님 메뉴에서 정할 수 있습니다.'}` : '',
     bad.length ? `문제집 파일이 아니거나 내용이 빠져 있습니다: ${bad.join(', ')}` : ''].filter(Boolean).join('\n'));
 }
 
@@ -780,13 +857,14 @@ function clearFor(set) {
   for (const id of set.reads) delete S.read[readKey(set, id)];
 }
 
-async function nextRound() {
-  if (view.busy || !course() || nextSet('course')) return;
-  if (!await ask(`<h2>${S.round + 1}차 시작하기</h2><p>1단원부터 모두 다시 풀어요. 전에 받은 O, X는 남아 있고 그다음 칸부터 표시해요.</p><div><button class="link" value="no">아니요</button><button class="sub" value="ok">시작하기</button></div>`)) return;
-  for (const s of sets()) if (s.flow === 'course') clearFor(s);
-  S.round++;
+async function nextRound(flow) {
+  const c = course(flow);
+  if (view.busy || !c || nextSet(flow)) return;
+  if (!await ask(`<h2>${courses().length > 1 ? esc(c.name) + ' ' : ''}${c.round + 1}차 시작하기</h2><p>1단원부터 모두 다시 풀어요. 전에 받은 O, X는 남아 있고 그다음 칸부터 표시해요.</p><div><button class="link" value="no">아니요</button><button class="sub" value="ok">시작하기</button></div>`)) return;
+  for (const s of sets()) if (s.flow === flow) clearFor(s);
+  c.round++;
   view.folds = {};
-  await save('past', 'read', 'hints', 'round'); go('home'); await keepShots();
+  await save('past', 'read', 'hints', 'courses'); go('home'); await keepShots();
 }
 
 // 끝낸 분량을 새 회차로 다시 푼다. 전에 받은 O, X는 남고 그다음 칸부터 이어진다.
@@ -912,26 +990,33 @@ async function gradeLate(id) {
 async function giveHint(id) {
   const set = currentSet(), x = set && allItems(set).find(y => y.id === id);
   if (!x || view.busy || !canHint(set, x)) return;
-  if (!await ask(`<h2>${esc(x.name)} 힌트</h2><p>힌트는 이번 분량에서 한 번만 쓸 수 있어요. 여기에 쓸까요?</p><div><button class="link" value="no">아니요</button><button class="sub" value="ok">힌트 쓰기</button></div>`)) return;
+  if (!await ask(`<h2>${esc(x.name)} 힌트</h2><p>힌트가 ${hintsLeft(set.flow, x.p.unit)}개 남았어요. 한 문제에 하나만 쓸 수 있고, 안 쓴 힌트는 다음 단원에 쓸 수 있어요. 이 문제에 쓸까요?</p><div><button class="link" value="no">아니요</button><button class="sub" value="ok">힌트 쓰기</button></div>`)) return;
   return work(async () => {
     busy('풀이를 보고 힌트를 생각하고 있어요');
     const frames = await Store.get('shot-' + wrongs(x).at(-1).at) || [];
     const h = await Grader.hint(S.key, frames, forAi(x), await refsFor(set, [x]));
     S.hints[id] = { ...h, at: Date.now() };
-    await save('hints'); await track(set);
+    S.log[id] = [...logOf(x), { r: 'H', at: Date.now() }];
+    S.spent[set.flow] = (S.spent[set.flow] || 0) + 1;
+    view.fresh = { [id]: true };
+    await save('hints', 'log', 'spent'); await track(set);
     await keepShots();
   });
 }
 
 async function fixMark(id, how) {
   const t = [...(S.log[id] || [])], mine = t.length > (S.past[id] || 0);  // 지난 회차의 표시는 고치지 않는다
-  if (how === 'hint') delete S.hints[id];
+  const h = t.findLastIndex(y => y.r === 'H'), flow = currentSet()?.flow;
+  if (how === 'hint' || (how === 'del' && mine && t.at(-1).r === 'H')) {  // 힌트를 지우면 쓴 힌트를 돌려준다
+    delete S.hints[id];
+    if (h >= (S.past[id] || 0)) { t.splice(h, 1); S.spent[flow] = Math.max(0, (S.spent[flow] || 0) - 1); }
+  }
   else if (how === 'del') { if (mine) t.pop(); }
-  else if (mine) t[t.length - 1] = { ...t[t.length - 1], r: how, miss: '', ask: false, checked: true, ...(how === 'O' && t[t.length - 1].ask ? { read: '' } : {}) };
+  else if (mine && t.at(-1).r !== 'H') t[t.length - 1] = { ...t[t.length - 1], r: how, miss: '', ask: false, checked: true, ...(how === 'O' && t[t.length - 1].ask ? { read: '' } : {}) };
   else t.push({ r: how, read: '', at: Date.now(), checked: true });
   S.log[id] = t;
   view.fresh = {};
-  await save('log', 'hints'); render();
+  await save('log', 'hints', 'spent'); render();
 }
 
 // 아이가 채점을 확인해 달라고 하거나, 그 부탁을 거둔다. O, X는 부모님만 바꾼다.
@@ -982,6 +1067,7 @@ document.addEventListener('click', async e => {
   if (d.stamp) return stamp(d.id, d.part, d.stamp);
   if (d.unstamp) return unstamp(d.unstamp);
   if (d.hint) return giveHint(d.hint);
+  if (d.seen) return markSeen(d.seen);
   if (d.jump) return jump(d.jump);
   if (d.ask) return askCheck(d.ask);
   if (d.drop) { dropShots(+d.drop); render(); return savePhotos(); }
@@ -997,7 +1083,7 @@ document.addEventListener('click', async e => {
     case 'list': view.list = !view.list; render(); break;
     case 'top': scrollTo({ top: 0, behavior: 'smooth' }); break;
     case 'again': startAgain(); break;
-    case 'round': nextRound(); break;
+    case 'round': nextRound(d.flow); break;
     case 'read': doneReading(); break;
     case 'book': $('#book').click(); break;
     case 'parent': enterParent(); break;
@@ -1007,10 +1093,11 @@ document.addEventListener('click', async e => {
 document.addEventListener('toggle', e => { const f = e.target.dataset?.fold; if (f) view.folds[f] = e.target.open; }, true);
 document.addEventListener('change', e => {
   const d = e.target.dataset;
-  if (e.target.id === 'begin') {
+  if (d.begin) {
     const [unit, day] = e.target.value.split('/').map(Number);
-    S.begin = { round: S.round, unit, day };
-    return save('begin').then(render);
+    const c = S.courses[d.begin];
+    c.begin = { round: c.round, unit, day }; c.first = Math.min(c.first ?? 0, (c.round - 1) * c.units.length + unit);
+    return save('courses').then(render);
   }
   if (!d.essay) return;
   const b = S.books[d.book], essays = { ...planOf(b).essays };
@@ -1065,6 +1152,10 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && vi
   try {
     for (const k of Object.keys(S)) { const v = await Store.get(k); if (v !== undefined) S[k] = v; }
     S.books = S.books.filter(validBook);
+    if (!Object.keys(S.courses).length) {
+      const [course, round, begin] = await Promise.all(['course', 'round', 'begin'].map(Store.get));
+      if (course) { S.courses = fromOld({ course, round, begin }).courses; await save('courses'); }
+    }
     render();
   } catch (e) {
     console.error(e);
