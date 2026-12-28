@@ -110,6 +110,12 @@ dialog::backdrop{background:#0d2746b3}
 dialog form{display:grid;gap:14px}dialog p{white-space:pre-line}dialog div{display:flex;justify-content:flex-end;gap:8px}
 dialog input[type=password]{flex:none;font-size:24px;letter-spacing:.4em}
 
+/* 오답시험 */
+.quiz{margin-bottom:28px;max-width:520px}.quiz>div{background:var(--sun)}.quiz .main{background:var(--deep);color:#fff}
+.crop figcaption{display:flex;align-items:center;gap:12px;padding:8px 14px;border-bottom:2px solid #a9c8e6}.crop figcaption b{font-size:24px;color:var(--deep)}.crop figcaption .link{margin-left:auto}.paper .crop img{width:auto;max-width:100%;min-height:80px;padding:6px 10px 14px}
+.result{font-size:18px;color:var(--deep)}.result.x{color:var(--red)}.big.whole{max-height:none}
+.paper .test text{fill:var(--red);stroke:none;font:700 32px "Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;text-anchor:middle}.paper .test .small{font-size:19px}.paper .test circle{stroke-width:5}
+
 /* 세로로 들었을 때 */
 @media(max-width:820px){
   .on-work{overflow:auto}

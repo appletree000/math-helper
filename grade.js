@@ -143,8 +143,8 @@ why에는 cause가 calc나 read일 때만 풀이의 어디에서 그랬는지 �
     return s;
   }
 
-  async function grade(key, blobs, items, refs) {
-    const data = await askJson(key, blobs, RULES + '\n\n채점할 항목\n\n' + items.map(describe).join('\n\n'), {
+  async function grade(key, blobs, items, refs, extra = '') {
+    const data = await askJson(key, blobs, RULES + (extra ? '\n\n' + extra : '') + '\n\n채점할 항목\n\n' + items.map(describe).join('\n\n'), {
       results: { type: 'array', items: {
         type: 'object', additionalProperties: false, required: ['id', 'read', 'verdict', 'miss', 'cause', 'why'],
         properties: {
