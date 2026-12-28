@@ -823,9 +823,9 @@ async function addBooks(files) {
     try { const data = JSON.parse(await file.text()); plan = data?.schedule; list = data?.kind === 'math-helper-books' ? data.books : [data]; } catch (e) { /* 아래에서 안내 */ }
     if (!Array.isArray(list) || !list.length || !list.every(b => { try { return validBook(b); } catch (e) { return false; } })) { bad.push(file.name); continue; }
     for (const b of list) {
-      // 같은 문제집을 다시 넣으면 기록은 두고 내용만 바꾼다.
-      const at = S.books.findIndex(x => bookKey(x) === bookKey(b));
-      if (at >= 0) S.books[at] = b; else S.books.push(b);
+      // 같은 문제집을 다시 넣으면 기록은 두고 내용만 바꾼다. 빠진 쪽을 더하면 첫 문제가 달라질 수 있어 문항 id가 하나라도 겹치면 같은 책으로 본다.
+      const ids = new Set(b.problems.map(p => p.id));
+      S.books = [...S.books.filter(x => !x.problems.some(p => ids.has(p.id))), b];
       added.push(b);
     }
     if (plan?.units?.length) {
