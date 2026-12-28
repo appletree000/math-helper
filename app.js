@@ -615,6 +615,7 @@ function parentPanel() {
     <p id="keymsg" role="status"></p>
     <h3>문제집</h3>
     <p>${S.books.length ? S.books.map(b => esc(b.title)).join('<br>') : '넣은 문제집이 없습니다.'}</p>
+    <p>종이로 푼 결과를 담은 파일도 여기로 넣습니다.</p>
     <button class="sub" data-act="book">문제집 파일 넣기</button>
     ${courses().map(courseView).join('')}
     ${S.books.some(b => !inCourse(b)) ? `<h3>분량 정하기</h3><p>몇 쪽씩 나눌지 정하거나, 쪽을 직접 누르세요. 누른 쪽부터 새 분량이 시작되고, 파란 쪽을 다시 누르면 앞 분량과 합쳐집니다. 개념 쪽은 바로 뒤 문제 쪽과 늘 함께 나옵니다. 개념책은 한 회가 끝날 때마다 실전책의 서술형·논술형 평가가 차례로 이어지고, 0으로 하면 넣지 않습니다. 채점한 기록은 그대로 남습니다.</p>${S.books.map((b, i) => inCourse(b) ? '' : planView(b, i)).join('')}` : ''}
@@ -815,12 +816,28 @@ function validBook(b) {
     (p.parts ? (!p.cells || placed(p)) && p.parts.length && p.parts.every(x => x.id && x.name && x.a && placed(x)) : p.a && placed(p)));
 }
 
+/* 종이로 풀고 부모님이 채점한 결과를 담은 파일. marks는 문항 id마다 푼 차례대로 적은 O, X이고, begin은 그다음에 할 곳이다.
+   이번 회차에 이미 표시가 있는 문제는 건너뛰므로 같은 파일을 두 번 넣어도 표시가 겹치지 않는다. */
+const isPaper = d => d?.kind === 'math-helper-paper' && d.version === 1 && !!d.flow && Number.isFinite(d.at) && !!d.marks && Object.values(d.marks).every(m => /^X{0,4}[OX]$/.test(m));
+async function addPaper(d) {
+  const c = course(d.flow), who = c?.name || d.name || '';
+  if (!c) return `${who} 문제집을 먼저 넣은 뒤 종이 기록 파일을 다시 넣어 주세요.`;
+  if (c.round !== d.round) return `이 종이 기록은 ${who} ${d.round}차의 것인데 지금은 ${c.round}차라서 넣지 않았습니다.`;
+  const all = new Map(daysOf(d.flow).flatMap(allItems).map(x => [x.id, x])), ids = Object.keys(d.marks), fit = ids.filter(id => all.has(id) && !tries(all.get(id)).length);
+  for (const id of fit) S.log[id] = [...logOf({ id }), ...[...d.marks[id]].map((r, i) => ({ r, read: '', miss: '', at: d.at + i, paper: true, checked: true }))];
+  const b = d.begin, now = c.begin?.round === c.round ? c.begin : null;
+  if (b && (!now || b.unit > now.unit || (b.unit === now.unit && b.day > now.day))) S.courses[d.flow] = { ...c, begin: { round: c.round, unit: b.unit, day: b.day } };
+  await save('log', 'courses');
+  const none = ids.filter(id => !all.has(id)).length, kept = ids.length - fit.length - none;
+  return [`${who} 종이 기록 ${fit.length}문제를 넣었습니다.`, kept ? `이미 표시가 있는 ${kept}문제는 그대로 두었습니다.` : '', none ? `문제집에 없는 ${none}문제는 넣지 못했습니다.` : '', `지금 할 곳은 ${nextSet(d.flow)?.name || '다음 차'}입니다.`].filter(Boolean).join(' ');
+}
+
 async function addBooks(files) {
-  const added = [], bad = [], came = [], had = S.courses;
+  const added = [], bad = [], came = [], papers = [], had = S.courses;
   for (const file of files) {
     // 파일 하나에 문제집 하나가 있거나, 여러 문제집이 묶여 있다.
     let list = [], plan;
-    try { const data = JSON.parse(await file.text()); plan = data?.schedule; list = data?.kind === 'math-helper-books' ? data.books : [data]; } catch (e) { /* 아래에서 안내 */ }
+    try { const data = JSON.parse(await file.text()); if (isPaper(data)) { papers.push(data); continue; } plan = data?.schedule; list = data?.kind === 'math-helper-books' ? data.books : [data]; } catch (e) { /* 아래에서 안내 */ }
     if (!Array.isArray(list) || !list.length || !list.every(b => { try { return validBook(b); } catch (e) { return false; } })) { bad.push(file.name); continue; }
     for (const b of list) {
       // 같은 문제집을 다시 넣으면 기록은 두고 내용만 바꾼다. 빠진 쪽을 더하면 첫 문제가 달라질 수 있어 문항 id가 하나라도 겹치면 같은 책으로 본다.
@@ -843,9 +860,11 @@ async function addBooks(files) {
     }
     navigator.storage?.persist?.().catch(() => {});
   }
+  const wrote = [];
+  for (const d of papers) wrote.push(await addPaper(d));  // 함께 고른 문제집을 다 넣은 뒤에 적는다
   render();
   tell([...added.map(b => `${b.title}: ${pagesOf(b).length}쪽, ${b.problems.length}문제`), added.length ? `문제집을 넣었습니다. ${came.some(course) ? `배분표도 들어 있습니다. 지금 할 곳은 ${came.filter(course).map(f => nextSet(f)?.name || '다음 차').join(', ')}입니다.` : '분량은 부모님 메뉴에서 정할 수 있습니다.'}` : '',
-    bad.length ? `문제집 파일이 아니거나 내용이 빠져 있습니다: ${bad.join(', ')}` : ''].filter(Boolean).join('\n'));
+    ...wrote, bad.length ? `문제집 파일이 아니거나 내용이 빠져 있습니다: ${bad.join(', ')}` : ''].filter(Boolean).join('\n'));
 }
 
 // 지금까지의 O, X를 지난 회차로 넘기고 개념 읽기와 힌트를 처음으로 돌린다.
