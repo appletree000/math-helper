@@ -1,11 +1,11 @@
 // 일요일 오답시험. 문제집을 모두 합쳐 최근 2주에서 15문제를 고른다.
 // S.quiz: { start: 첫 시험 날, list: [{ day, at, ids: 문제 id들, why: 고른 까닭, res: 항목별 결과, done }] }
-// S.old: 종이로 풀 때의 기록 { marks: 문제 id마다 'XXOT|OFT', seen: 문제 id마다 짐작한 푼 날, base: 책 제목마다 이어지는 5학년 단원에서 틀린 문제의 비율(0~1) }. T는 오답시험에서 맞음, F는 틀림, |는 1차가 끝난 자리.
+// S.old: 종이로 풀 때의 기록 { marks: 문제 id마다 'XXOT|OFT', seen: 문제 id마다 짐작한 푼 날, base: 책 제목마다 전에 푼 문제집의 이어지는 단원에서 틀린 문제의 비율(0~1) }. T는 오답시험에서 맞음, F는 틀림, |는 1차가 끝난 자리.
 const QUIZ_SIZE = 15;
 const QUIZ_DAYS = 14;     // 시험 보는 일요일부터 거꾸로 세는 날수
 const QUIZ_AGAIN = 3;     // 오답시험에서 맞았어도 이만큼 틀렸던 문제는 다시 낼 수 있다
 const QUIZ_AGAIN_MAX = 2; // 그런 문제를 한 시험에 넣는 수
-const QUIZ_BASE = 0.3;    // 5학년 기록이 점수에 드는 몫. 틀린 횟수로 정한 순서는 바꾸지 않는다
+const QUIZ_BASE = 0.3;    // 전에 푼 문제집의 기록이 점수에 드는 몫. 틀린 횟수로 정한 순서는 바꾸지 않는다
 const QUIZ_WEAK = 0.35;   // 이만큼 틀렸던 단원이면 고른 까닭에 적는다
 const LEVELS = { 'HIGH LEVEL': 1, 'C단계 응용 도전하기': 0.8, 'LEVEL UP TEST': 0.6, 'MATH TOPIC': 0.4 };
 
@@ -61,7 +61,7 @@ function pickQuiz(sunday) {
   add(sorted(r => !r.failed && r.passed && r.wrong >= QUIZ_AGAIN, r => r.wrong), r => `오답시험에서 맞았지만 ${r.wrong}번 틀렸던 문제`, QUIZ_AGAIN_MAX);
   add(sorted(r => !r.failed && !r.passed && r.wrong === 1, () => 0), () => '한 번 틀림');
   // 모자라면 맞은 문제로 채운다. 주변 문제를 자주 틀렸거나, 전에 틀린 적이 있거나, 어려운 단계인 것부터.
-  add(sorted(r => !r.failed && !r.wrong, r => r.passed ? -1 : 0), r => '맞은 문제: ' + ([r.ever ? '전에 틀린 적이 있음' : '', r.near >= 0.3 ? '앞뒤 문제를 자주 틀림' : '', r.hard >= 0.6 ? '어려운 단계' : '', r.weak ? '5학년 때 자주 틀린 단원' : ''].filter(Boolean).join(', ') || '다시 확인'));
+  add(sorted(r => !r.failed && !r.wrong, r => r.passed ? -1 : 0), r => '맞은 문제: ' + ([r.ever ? '전에 틀린 적이 있음' : '', r.near >= 0.3 ? '앞뒤 문제를 자주 틀림' : '', r.hard >= 0.6 ? '어려운 단계' : '', r.weak ? '전에 자주 틀린 단원' : ''].filter(Boolean).join(', ') || '다시 확인'));
   add(sorted(() => true, r => r.wrong), () => '오답시험에서 맞은 문제 다시 확인');
   return out.map(({ r, why }) => ({ id: r.p.id, why }));
 }
@@ -178,7 +178,7 @@ function quizParent() {
   const next = last && !last.done ? null : [nextSunday(Date.now()), new Date(S.quiz.start + 'T00:00')].reduce((a, b) => a > b ? a : b);
   if (next && last && dayKey(next) <= last.day) next.setDate(next.getDate() + 7);
   const picks = next && view.folds.quiz ? inBookOrder(pickQuiz(next)) : [];
-  return `<h3>오답시험</h3><p>일요일마다 문제집을 모두 합쳐 최근 ${QUIZ_DAYS / 7}주에서 ${QUIZ_SIZE}문제를 고릅니다. 지난 오답시험에서 틀린 문제, 여러 번 틀린 문제, 한 번 틀린 문제 순이고 모자라면 맞은 문제로 채웁니다.${made ? ` 종이로 푼 기록 ${made}문제도 함께 봅니다.` : ''}${S.old.base ? ' 5학년 쎈에서 자주 틀린 단원과 이어지는 문제를 조금 더 먼저 고릅니다.' : ''}</p>
+  return `<h3>오답시험</h3><p>일요일마다 문제집을 모두 합쳐 최근 ${QUIZ_DAYS / 7}주에서 ${QUIZ_SIZE}문제를 고릅니다. 지난 오답시험에서 틀린 문제, 여러 번 틀린 문제, 한 번 틀린 문제 순이고 모자라면 맞은 문제로 채웁니다.${made ? ` 종이로 푼 기록 ${made}문제도 함께 봅니다.` : ''}${S.old.base ? ' 전에 푼 문제집에서 자주 틀린 단원과 이어지는 문제를 조금 더 먼저 고릅니다.' : ''}</p>
     ${list.map(q => { const { total, ok, bad } = quizScore(q); return `<div class="did"><b>${esc(dayName(q.day))} · ${q.done ? `${total}문제 중 ${ok}문제 맞음` : Object.keys(q.res).length ? '하는 중' : '아직 안 봄'}</b>${bad.map(p => `<p>${esc(p.name)}번 틀림: ${esc(p.pageLabel)} ${esc(p.no)}번</p>`).join('')}<button class="sub" data-quizopen="${esc(q.day)}">열어 보기</button></div>`; }).join('')}
     ${next ? `<details class="plan" data-fold="quiz" ${view.folds.quiz ? 'open' : ''}><summary><b>${esc(dayName(dayKey(next)))} 시험 문제 미리 보기</b><small>그날까지 푼 결과에 따라 바뀝니다</small></summary>${quizNames(picks.map(p => p.id), Object.fromEntries(picks.map(p => [p.id, p.why])))}</details>` : ''}`;
 }
@@ -240,5 +240,5 @@ const isPast = d => d?.kind === 'math-helper-past' && d.version === 1 && !!d.mar
 async function addPast(d) {
   S.old = { marks: { ...S.old.marks, ...d.marks }, seen: { ...S.old.seen, ...d.seen }, base: { ...S.old.base, ...d.base } };
   await save('old');
-  return `지난 기록 ${Object.keys(d.marks).length}문제${d.base ? '와 5학년 때 약했던 단원을' : '를'} 넣었습니다. 오답시험을 고를 때 씁니다.`;
+  return `지난 기록 ${Object.keys(d.marks).length}문제${d.base ? '와 전에 약했던 단원을' : '를'} 넣었습니다. 오답시험을 고를 때 씁니다.`;
 }

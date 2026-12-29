@@ -36,8 +36,8 @@ const Store = (() => {
 // courses: 문제집마다의 배분표 { name, units: 단원별 하루 분량, round: 몇 차인지, begin: 앱으로 시작한 날(그 앞은 종이로 끝낸 날), first: 힌트를 세기 시작한 단원(1차 1단원이 0) }, spent: 배분표마다 쓴 힌트 수
 // books: 문제집들, log: 항목별 시도(지난 회차 포함), past: 지난 회차까지의 시도 수, read: 읽은 개념 쪽, plan: 부모님이 정한 분량(문제집별), hints: 준 힌트(항목별)
 // quiz: 일요일 오답시험, old: 종이로 푼 지난 기록(둘 다 quiz.js)
-// days: 날짜별로 한 일, wait: 채점을 못 해 사진을 맡겨 둔 분량, note: 엄마의 한마디, phone: 문자 받을 번호, backup: 마지막 백업 때
-const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, days: {}, wait: {}, note: '', phone: '', backup: 0, key: '', pin: '', courses: {}, spent: {}, quiz: { start: '', list: [] }, old: { marks: {}, seen: {} } };
+// days: 날짜별로 한 일, wait: 채점을 못 해 사진을 맡겨 둔 분량, note: 엄마의 한마디, phone: 엄마 번호, dad: 아빠 번호, backup: 마지막 백업 때
+const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, days: {}, wait: {}, note: '', phone: '', dad: '', backup: 0, key: '', pin: '', courses: {}, spent: {}, quiz: { start: '', list: [] }, old: { marks: {}, seen: {} } };
 let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], list: false, error: null, park: false, folds: {}, day: null, album: [], proof: [] };
 
 const save = (...ks) => Promise.all(ks.map(k => Store.set(k, S[k])));
@@ -423,8 +423,15 @@ function linesOf(r) {
 const report = k => [`[수학] ${dayName(k)}`, ...dayRows(k).map(r => `\n${r.name} ${stateOf(r.sum)}\n${r.range}\n${linesOf(r).join('\n')}`)].join('\n');
 
 // 문자 앱을 열고 내용을 채운다. 보내기는 문자 앱에서 누른다.
-const smsHref = text => `sms:${S.phone}?&body=${encodeURIComponent(text)}`;
-const smsLink = () => S.phone && dayRows(dayKey()).some(r => r.sum.done || r.sum.parked) ? `<a class="sub sms" href="${esc(smsHref(report(dayKey())))}">엄마에게 문자 보내기</a>` : '';
+const FOLKS = [['phone', '엄마'], ['dad', '아빠']];
+const folks = () => FOLKS.filter(([k]) => S[k]);
+// 받는 사람이 둘이면 한 문자에 함께 넣는다. 아이패드와 아이폰은 여러 번호를 적는 주소가 다르다.
+const isApple = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+function smsHref(text) {
+  const to = folks().map(([k]) => S[k]), body = encodeURIComponent(text);
+  return to.length > 1 && isApple() ? `sms:/open?addresses=${to.join(',')}&body=${body}` : `sms:${to.join(',')}?&body=${body}`;
+}
+const smsLink = () => folks().length && dayRows(dayKey()).some(r => r.sum.done || r.sum.parked) ? `<a class="sub sms" href="${esc(smsHref(report(dayKey())))}">${folks().map(f => f[1]).join(', ')}에게 문자 보내기</a>` : '';
 
 // 끝낸 분량의 칭찬. 고쳐서 맞힌 문제를 먼저 알아준다.
 function praise(set) {
@@ -610,8 +617,8 @@ function parentPanel() {
     ${late.length ? `<h3>채점을 기다리는 사진</h3><p>${esc(late.map(s => s.name).join(', '))}. 인터넷과 API 요금을 확인한 뒤 처음 화면 위의 "맡겨 둔 사진 채점하기"를 누르세요.</p>` : ''}
     <h3>엄마의 한마디</h3><p>아이의 처음 화면 맨 위에 보입니다. 비우고 저장하면 사라집니다.</p>
     <form id="noteform" class="line"><textarea id="note" rows="2" maxlength="200" aria-label="엄마의 한마디">${esc(S.note)}</textarea><button class="sub">저장</button></form>
-    <h3>문자 받기</h3><p>번호를 넣으면 분량을 끝냈을 때 아이 화면에 "엄마에게 문자 보내기"가 나옵니다. 누르면 문자 앱이 열리고, 아이가 거기서 보내기를 눌러야 갑니다. 번호는 이 기기에만 저장됩니다.</p>
-    <form id="phoneform" class="line"><input id="phone" type="tel" autocomplete="off" value="${esc(S.phone)}" placeholder="전화번호" aria-label="문자 받을 번호"><button class="sub">저장</button>${S.phone ? `<a class="sub" href="${esc(smsHref('[수학] 시험 문자입니다.'))}">시험 문자 열기</a>` : ''}</form>
+    <h3>문자 받기</h3><p>번호를 넣으면 분량을 끝냈을 때 아이 화면에 "엄마, 아빠에게 문자 보내기"가 나옵니다. 한 번 보내면 번호를 넣은 사람 모두에게 갑니다. 누르면 문자 앱이 열리고, 아이가 거기서 보내기를 눌러야 갑니다. 번호는 이 기기에만 저장됩니다.</p>
+    <form id="phoneform" class="line">${FOLKS.map(([k, who]) => `<b>${who}</b><input name="${k}" type="tel" autocomplete="off" value="${esc(S[k])}" placeholder="전화번호" aria-label="${who} 전화번호">`).join('')}<button class="sub">저장</button>${folks().length ? `<a class="sub" href="${esc(smsHref('[수학] 시험 문자입니다.'))}">시험 문자 열기</a>` : ''}</form>
     <h3>기록 백업</h3><p>${S.backup ? `마지막 백업: ${niceDate(S.backup)}.` : '아직 백업한 적이 없습니다.'}${Date.now() - S.backup > 7 * 864e5 ? ' <b>지금 한 번 저장해 두세요.</b>' : ''} O, X와 필기, 분량, 한 일이 파일 하나에 담깁니다. 문제집과 사진, API 키, 비밀번호, 전화번호는 담기지 않습니다.</p>
     <div class="line"><button class="sub" data-act="backup">백업 파일 저장</button><button class="sub" data-act="restore">백업에서 되살리기</button></div>
     <details class="plan" data-fold="setup" ${setup ? 'open' : ''}><summary><b>설정</b><small>API 키, 문제집, 배분표</small></summary><div class="setup">
@@ -1162,9 +1169,12 @@ document.addEventListener('submit', async e => {
   if (e.target.id === 'noteform') { e.preventDefault(); S.note = $('#note').value.trim(); await save('note'); render(); return tell(S.note ? '한마디를 저장했습니다.' : '한마디를 지웠습니다.'); }
   if (e.target.id === 'phoneform') {
     e.preventDefault();
-    const n = $('#phone').value.replace(/[^\d+]/g, '');
-    if (n && !/^\+?\d{8,15}$/.test(n)) return tell('전화번호를 다시 확인해 주세요.');
-    S.phone = n; await save('phone'); render(); return tell(n ? '번호를 저장했습니다. "시험 문자 열기"로 이 패드에서 문자가 되는지 확인해 주세요.' : '번호를 지웠습니다.');
+    const got = FOLKS.map(([k, who]) => [k, who, e.target.elements[k].value.replace(/[^\d+]/g, '')]);
+    const bad = got.find(([, , n]) => n && !/^\+?\d{8,15}$/.test(n));
+    if (bad) return tell(`${bad[1]} 전화번호를 다시 확인해 주세요.`);
+    for (const [k, , n] of got) S[k] = n;
+    await save(...got.map(g => g[0])); render();
+    return tell(folks().length ? `${folks().map(f => f[1]).join(', ')} 번호를 저장했습니다. "시험 문자 열기"로 이 패드에서 문자가 되는지 확인해 주세요.` : '번호를 지웠습니다.');
   }
   if (e.target.id !== 'keyform') return;
   e.preventDefault();
