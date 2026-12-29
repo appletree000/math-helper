@@ -730,7 +730,7 @@ function validBackup(b) {
   return b?.kind === 'math-helper-backup' && (b.version === 1 || b.version === 2) && num(b.at) && map(d) && map(b.ink) && ['log', 'past', 'read', 'plan', 'hints', 'days', 'courses', 'spent'].every(k => map(d[k]))
     && Object.values(d.log).every(t => Array.isArray(t) && t.every(x => ['O', 'X', 'H'].includes(x.r) && num(x.at)))
     && Object.entries(d.days).every(([k, v]) => /^\d{4}-\d\d-\d\d$/.test(k) && map(v.sets) && Object.values(v.sets).every(r => num(r.from) && num(r.to) && map(r.sum)))
-    && (!d.quiz || Array.isArray(d.quiz.list) && d.quiz.list.every(q => Array.isArray(q.ids) && map(q.res) && map(q.why))) && (!d.old || map(d.old.marks) && map(d.old.seen))
+    && (!d.quiz || Array.isArray(d.quiz.list) && d.quiz.list.every(q => Array.isArray(q.ids) && map(q.res) && map(q.why))) && (!d.old || map(d.old.marks) && map(d.old.seen) && isBase(d.old.base))
     && Object.values(b.ink).every(Array.isArray) && typeof d.note === 'string' && Object.values(d.spent).every(num)
     && Object.values(d.courses).every(c => num(c.round) && c.units.every(u => u.rounds.every(r => [...r.pages, ...r.essays].every(num))));
 }
