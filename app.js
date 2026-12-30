@@ -40,7 +40,7 @@ const Store = (() => {
 const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, days: {}, wait: {}, note: '', phone: '', dad: '', backup: 0, key: '', pin: '', courses: {}, spent: {}, quiz: { start: '', list: [] }, old: { marks: {}, seen: {} } };
 let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], list: false, error: null, park: false, folds: {}, day: null, album: [], proof: [] };
 
-const save = (...ks) => Promise.all(ks.map(k => Store.set(k, S[k])));
+const save = (...ks) => { if (ks.includes('log') || ks.includes('quiz')) Sync.soon(); return Promise.all(ks.map(k => Store.set(k, S[k]))); };
 const niceDate = at => { const d = new Date(at); return `${d.getMonth() + 1}월 ${d.getDate()}일`; };
 const isToday = at => new Date(at).toDateString() === new Date().toDateString();
 
@@ -1124,6 +1124,26 @@ async function doneReading() {
   document.querySelector(`[data-page="${CSS.escape(first)}"]`)?.scrollIntoView();
 }
 
+/* ---------- 결과 모으기 ----------
+   주마다 푼 것을 드라이브로 보낸다(sync.js). 연습장 사진과 필기, 이름, 전화번호는 보내지 않는다.
+   tries: 푼 차례대로. nth는 그 문제를 이번 회차에 몇 번째 푼 것인지(1이 처음). quiz: 오답시험, days: 날짜마다 한 일 */
+function results() {
+  const out = {}, info = new Map(S.books.flatMap(b => b.problems.flatMap(p => itemsOf(p).map(x => [x.id, { book: b.title, page: label(b, p.page), no: p.no + (x.part ? ' ' + x.part : ''), title: p.title, level: p.level }]))));
+  const weekOf = at => out[Sync.week(at)] ||= { kind: 'math-helper-result', version: 1, tries: [], quiz: [], days: {} };
+  const keep = t => ({ r: t.r, at: t.at, read: t.read || undefined, miss: t.miss || undefined, cause: t.cause, why: t.why, ask: t.ask || undefined, checked: t.checked, paper: t.paper });
+  for (const id of Object.keys(S.log).sort()) {
+    const past = S.past[id] || 0; let n = 0;
+    S.log[id].forEach((t, i, all) => {
+      if (i === past || i && i < past && all[i - 1].r === 'O') n = 0;
+      if (!isAid(t)) n++;
+      weekOf(t.at).tries.push({ id, ...info.get(id), nth: n, ...keep(t) });
+    });
+  }
+  for (const q of S.quiz.list) for (const [id, t] of Object.entries(q.res)) weekOf(new Date(q.day + 'T12:00')).quiz.push({ id, ...info.get(id), day: q.day, none: t.none || undefined, ...keep(t) });
+  for (const [k, d] of Object.entries(S.days)) weekOf(new Date(k + 'T12:00')).days[k] = Object.values(d.sets).map(r => ({ name: r.name, range: r.range, from: r.from, to: r.to, done: !!r.sum?.done }));
+  return out;
+}
+
 /* ---------- 누르기 ---------- */
 document.addEventListener('click', async e => {
   const b = e.target.closest('button');
@@ -1238,7 +1258,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && vi
       if (course) { S.courses = fromOld({ course, round, begin }).courses; await save('courses'); }
     }
     Sync.start({ name: 'math-helper', files: ['만점왕6-2_전체.json', '쎈6-2_전체.json', '최상위5-2_전체.json', '최상위6-1_전체.json', '지난기록_12월29일_만점왕6-1추가.json'],
-      calm: () => view.name === 'home' && !view.busy, put: f => addBooks([f], true) });
+      report: results, calm: () => view.name === 'home' && !view.busy, put: f => addBooks([f], true) });
     render();
   } catch (e) {
     console.error(e);
