@@ -524,7 +524,7 @@ function setScreen(set) {
 
 /* ---------- 처음 화면 ---------- */
 function homeScreen() {
-  if (!S.books.length) return `<div class="home"><div class="hero"><h1>수학 도우미</h1><p>아직 문제집이 없어요. 부모님이 부모님 메뉴에서 문제집 파일과 API 키를 넣어 주세요.</p>
+  if (!S.books.length) return `<div class="home">${Sync.line()}<div class="hero"><h1>수학 도우미</h1><p>아직 문제집이 없어요. 부모님이 부모님 메뉴에서 문제집 파일과 API 키를 넣어 주세요.</p>
     ${view.parent ? '' : '<button class="main" data-act="parent">부모님 메뉴</button>'}</div>${view.parent ? parentPanel() : ''}</div>`;
   quizTick();
   const all = sets(), cs = courses(), many = cs.length > 1, s = nowSet(all);
@@ -563,7 +563,7 @@ function homeScreen() {
   const toStamp = sum(all.map(x => pendingItems(x).length)), fresh = view.parent ? [] : all.filter(x => newStamps(x).length);
   const got = fresh.map(x => `<button class="sub" data-open="${esc(x.id)}">새 도장 보기 (${esc(x.name)})</button>`).join('');
   const extra = late + got + (finished || parked.length ? smsLink() : '');
-  return `<div class="home"><div class="hero">${S.note ? `<div class="note"><b>엄마의 한마디</b><p>${esc(S.note)}</p></div>` : ''}${quizCard()}${hero}${extra ? `<div class="extra">${extra}</div>` : ''}</div>
+  return `<div class="home">${Sync.line()}<div class="hero">${S.note ? `<div class="note"><b>엄마의 한마디</b><p>${esc(S.note)}</p></div>` : ''}${quizCard()}${hero}${extra ? `<div class="extra">${extra}</div>` : ''}</div>
     <section><h2>${many ? '지금 하는 단원' : cs.length ? `${course(cs[0]).round}차` : '문제집'}</h2>${books}
     ${asked ? `<p class="asked">부모님이 확인할 문제가 ${asked}개 있어요.</p>` : ''}
     ${toStamp ? `<p class="asked">부모님이 도장을 확인할 문제가 ${toStamp}개 있어요.</p>` : ''}
@@ -641,6 +641,7 @@ function parentPanel() {
     <p>${S.books.length ? S.books.map(b => esc(b.title)).join('<br>') : '넣은 문제집이 없습니다.'}</p>
     <p>종이로 푼 결과를 담은 파일도 여기로 넣습니다.</p>
     <button class="sub" data-act="book">문제집 파일 넣기</button>
+    ${Sync.menu('h3')}
     ${courses().map(courseView).join('')}
     ${S.books.some(b => !inCourse(b)) ? `<h3>분량 정하기</h3><p>몇 쪽씩 나눌지 정하거나, 쪽을 직접 누르세요. 누른 쪽부터 새 분량이 시작되고, 파란 쪽을 다시 누르면 앞 분량과 합쳐집니다. 개념 쪽은 바로 뒤 문제 쪽과 늘 함께 나옵니다. 개념책은 한 회가 끝날 때마다 실전책의 서술형·논술형 평가가 차례로 이어지고, 0으로 하면 넣지 않습니다. 채점한 기록은 그대로 남습니다.</p>${S.books.map((b, i) => inCourse(b) ? '' : planView(b, i)).join('')}` : ''}
     </div></details>
@@ -858,13 +859,19 @@ async function addPaper(d) {
   return [`${who} 종이 기록 ${fit.length}문제를 넣었습니다.`, kept ? `이미 표시가 있는 ${kept}문제는 그대로 두었습니다.` : '', none ? `문제집에 없는 ${none}문제는 넣지 못했습니다.` : '', `지금 할 곳은 ${nextSet(d.flow)?.name || '다음 차'}입니다.`].filter(Boolean).join(' ');
 }
 
-async function addBooks(files) {
+// auto: 저절로 받은 것. 물어보는 창을 띄우지 않고, 넣지 못하면 까닭을 담은 오류를 낸다.
+async function addBooks(files, auto) {
   const added = [], bad = [], came = [], papers = [], pasts = [], had = S.courses;
   for (const file of files) {
     // 파일 하나에 문제집 하나가 있거나, 여러 문제집이 묶여 있다.
     let list = [], plan;
     try { const data = JSON.parse(await file.text()); if (isPaper(data)) { papers.push(data); continue; } if (isPast(data)) { pasts.push(data); continue; } plan = data?.schedule; list = data?.kind === 'math-helper-books' ? data.books : [data]; } catch (e) { /* 아래에서 안내 */ }
-    if (!Array.isArray(list) || !list.length || !list.every(b => { try { return validBook(b); } catch (e) { return false; } })) { bad.push(file.name); continue; }
+    if (!Array.isArray(list) || !list.length || !list.every(b => { try { return validBook(b); } catch (e) { return false; } })) { if (auto) throw new Error('kind'); bad.push(file.name); continue; }
+    if (auto) {   // 아이가 푼 문제가 새 파일에 없으면 그 기록을 볼 수 없게 되므로 바꾸지 않는다
+      const next = new Set(list.flatMap(b => b.problems).flatMap(p => [p.id, ...itemsOf(p).map(x => x.id)]));
+      const gone = S.books.filter(b => b.problems.some(p => next.has(p.id))).flatMap(b => b.problems.filter(p => itemsOf(p).some(x => logOf(x).length && !next.has(x.id))).map(p => `${b.title} ${label(b, p.page)} ${p.no}번`));
+      if (gone.length) throw Sync.wrong('gone', { gone });
+    }
     for (const b of list) {
       // 같은 문제집을 다시 넣으면 기록은 두고 내용만 바꾼다. 빠진 쪽을 더하면 첫 문제가 달라질 수 있어 문항 id가 하나라도 겹치면 같은 책으로 본다.
       const ids = new Set(b.problems.map(p => p.id));
@@ -882,6 +889,7 @@ async function addBooks(files) {
     S.books.sort((a, b) => a.title.localeCompare(b.title, 'ko', { numeric: true }));
     try { await save('books', 'courses'); } catch (e) {
       console.error(e); S.courses = had; S.books = (await Store.get('books') || []).filter(validBook); render();
+      if (auto) throw Sync.wrong('save', { cause: e });
       return tell('패드에 저장할 자리가 모자랍니다. 자리를 비우고 다시 넣어 주세요.');
     }
     navigator.storage?.persist?.().catch(() => {});
@@ -890,6 +898,7 @@ async function addBooks(files) {
   for (const d of pasts) wrote.push(await addPast(d));
   for (const d of papers) wrote.push(await addPaper(d));  // 함께 고른 문제집을 다 넣은 뒤에 적는다
   render();
+  if (auto) return;
   tell([...added.map(b => `${b.title}: ${pagesOf(b).length}쪽, ${b.problems.length}문제`), added.length ? `문제집을 넣었습니다. ${came.some(course) ? `배분표도 들어 있습니다. 지금 할 곳은 ${came.filter(course).map(f => nextSet(f)?.name || '다음 차').join(', ')}입니다.` : '분량은 부모님 메뉴에서 정할 수 있습니다.'}` : '',
     ...wrote, bad.length ? `문제집 파일이 아니거나 내용이 빠져 있습니다: ${bad.join(', ')}` : ''].filter(Boolean).join('\n'));
 }
@@ -1228,6 +1237,8 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && vi
       const [course, round, begin] = await Promise.all(['course', 'round', 'begin'].map(Store.get));
       if (course) { S.courses = fromOld({ course, round, begin }).courses; await save('courses'); }
     }
+    Sync.start({ name: 'math-helper', files: ['만점왕6-2_전체.json', '쎈6-2_전체.json', '최상위5-2_전체.json', '최상위6-1_전체.json', '지난기록_12월29일_만점왕6-1추가.json'],
+      calm: () => view.name === 'home' && !view.busy, put: f => addBooks([f], true) });
     render();
   } catch (e) {
     console.error(e);
