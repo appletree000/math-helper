@@ -142,7 +142,7 @@ function quizRow(q, x) {
   if (t?.none) msg.push('못 푼 문제예요.');
   if (t?.r === 'X' && t.miss) msg.push(`다시 볼 곳: ${t.miss}`);
   if (t?.read) msg.push(`읽은 답: ${t.read}`);
-  if (view.parent) msg.push(`${x.p.pageLabel} ${x.p.no}번 · ${q.why[x.p.id] || ''}`, ...(CAUSES[t?.cause] ? [`${CAUSES[t.cause]}${t.why ? ` (${t.why})` : ''}`] : []));
+  if (view.parent) msg.push(`${x.p.pageLabel} ${x.p.no}번 · ${q.why[x.p.id] || ''}`, ...(causeText(t) ? [causeText(t)] : []));
   const fix = view.parent ? `<div class="fix"><button data-qfix="O" data-id="${id}">맞음으로</button><button data-qfix="X" data-id="${id}">틀림으로</button>${t ? `<button data-qfix="del" data-id="${id}">결과 지우기</button>` : ''}<button data-qfix="show" data-id="${id}">정답 보기</button></div>` : '';
   return `<li><button class="num" data-qjump="${esc(x.p.id)}">${esc(quizName(x))}</button><b class="result ${t ? t.r.toLowerCase() : ''}">${t ? t.r === 'O' ? '맞음' : '틀림' : ''}</b>${msg.length ? `<p>${esc(msg.join('\n'))}</p>` : ''}${fix}</li>`;
 }
@@ -208,7 +208,7 @@ function gradeQuiz(picked) {
     busy('채점하고 있어요. 1분쯤 걸려요');
     const res = await Grader.grade(S.key, frames, items.map(quizAi), await refsFor(set, items), QUIZ_RULE), at = Date.now();
     for (const r of res) {
-      if (r.verdict === 'correct' || r.verdict === 'wrong') q.res[r.id] = { r: r.verdict === 'correct' ? 'O' : 'X', read: r.read, miss: r.miss, at, ...(r.cause ? { cause: r.cause, why: r.why } : {}) };
+      if (r.verdict === 'correct' || r.verdict === 'wrong') q.res[r.id] = { r: r.verdict === 'correct' ? 'O' : 'X', read: r.read, miss: r.miss, at, ...(r.cause ? { cause: r.cause, kind: r.kind, why: r.why } : {}) };
       else view.notes[r.id] = r.verdict;
     }
     await quizSave(q);

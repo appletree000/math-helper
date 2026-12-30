@@ -83,6 +83,8 @@ const forAi = x => ({
    채점할 때 틀린 까닭(cause)을 함께 받는다. 같은 실수가 되풀이되면 care를, 한 문제를 여러 번 틀리면 star를 'ask'로 두고 부모님께 알린다.
    부모님이 도장을 찍으면 care나 star가 'yes'가 되고, 찍지 않고 넘기면 'no'가 된다. O, X와 틀린 횟수는 바뀌지 않는다. */
 const CAUSES = { calc: '단순 계산 실수', read: '문제를 잘못 읽음' };
+// 부모님께만 보이는 틀린 까닭. 버전 18까지의 기록에는 자세한 종류(kind)가 없다.
+const causeText = t => t?.r !== 'X' ? '' : [CAUSES[t.cause], Grader.KINDS[t.kind]?.[1]].filter(Boolean).join(', ') + (t.why ? ` (${t.why})` : '');
 const STAMPS = { care: { name: '주의', say: '문제를 끝까지 읽고, 계산을 한 번 더 확인해요.' }, star: { name: '별표', say: '중요한 문제예요. 다시 한번 살펴봐요.' } };
 const misses = x => logOf(x).filter(t => t.r === 'X');  // 지난 회차에서 아직 확인하지 않은 것도 남긴다
 const pending = x => misses(x).some(t => t.care === 'ask' || t.star === 'ask');
@@ -659,7 +661,7 @@ function togetherView() {
     ${rows.map(({ s, x }) => {
       const ats = new Set(wrongs(x).map(t => t.at)), pics = view.proof.map((a, i) => ({ ...a, i })).filter(a => ats.has(a.at)), h = S.hints[x.id];
       return `<div class="did"><b>${esc(s.name)} · ${esc(x.name)}</b><p>${tries(x).map(t => t.r).join(' ')}</p>
-        ${wrongs(x).map(t => `<p>${niceDate(t.at)} 쓴 답: ${esc(t.read || '없음')}${CAUSES[t.cause] ? ` · ${CAUSES[t.cause]}` : ''}</p>`).join('')}
+        ${wrongs(x).map(t => `<p>${niceDate(t.at)} 쓴 답: ${esc(t.read || '없음')}${causeText(t) ? ` · ${esc(causeText(t))}` : ''}</p>`).join('')}
         ${h ? `<p>받은 힌트: ${esc(h.text)}</p>${h.work ? `<p>풀이를 본 내용: ${esc(h.work)}</p>` : ''}` : ''}
         ${pics.length ? `<div class="album">${pics.map(a => `<button data-proof="${a.i}"><img src="${a.url}" alt="연습장 사진"><small>${niceDate(a.at)} ${clock(a.at)}</small></button>`).join('')}</div>` : ''}
         <div class="line"><button class="sub" data-seen="${esc(x.id)}">함께 봤어요</button><button class="link" data-open="${esc(s.id)}">문제 열어 보기</button></div></div>`;
@@ -682,7 +684,7 @@ function stampView() {
       const ats = new Set((star ? misses(x) : care).map(t => t.at)), pics = view.proof.map((a, i) => ({ ...a, i })).filter(a => ats.has(a.at));
       const press = (part, to, text, cls = 'sub') => `<button class="${cls}" data-stamp="${to}" data-part="${part}" data-id="${id}">${text}</button>`;
       return `<div class="did"><b>${esc(s.name)} · ${esc(x.name)}</b>
-        ${(star ? misses(x) : care).map(t => `<p>${niceDate(t.at)} 쓴 답: ${esc(t.read || '없음')}${CAUSES[t.cause] ? ` · ${CAUSES[t.cause]}` : ''}${t.why ? ` (${esc(t.why)})` : ''}</p>`).join('')}
+        ${(star ? misses(x) : care).map(t => `<p>${niceDate(t.at)} 쓴 답: ${esc(t.read || '없음')}${causeText(t) ? ` · ${esc(causeText(t))}` : ''}</p>`).join('')}
         ${pics.length ? `<div class="album">${pics.map(a => `<button data-proof="${a.i}"><img src="${a.url}" alt="연습장 사진"><small>${niceDate(a.at)} ${clock(a.at)}</small></button>`).join('')}</div>` : '<p>남아 있는 연습장 사진이 없습니다.</p>'}
         ${care.length ? `<div class="line">${press('care', 'yes', '주의 도장 찍기')}${press('care', 'no', '주의 없이 넘기기', 'link')}</div>` : ''}
         ${star ? `<div class="line">${press('star', 'yes', '★ 별표 도장 찍기')}${press('star', 'no', '별표 없이 넘기기', 'link')}</div>` : ''}
@@ -999,7 +1001,7 @@ function gradeFiles(picked) {
     const res = await Grader.grade(S.key, frames, items.map(forAi), await refsFor(set, items)), at = Date.now();
     for (const r of res) {
       if (r.verdict === 'correct' || r.verdict === 'wrong') {
-        S.log[r.id] = [...(S.log[r.id] || []), { r: r.verdict === 'correct' ? 'O' : 'X', read: r.read, miss: r.miss, at, ...(r.cause ? { cause: r.cause, why: r.why } : {}) }];
+        S.log[r.id] = [...(S.log[r.id] || []), { r: r.verdict === 'correct' ? 'O' : 'X', read: r.read, miss: r.miss, at, ...(r.cause ? { cause: r.cause, kind: r.kind, why: r.why } : {}) }];
         view.fresh[r.id] = true;
       } else view.notes[r.id] = r.verdict;
     }
@@ -1130,7 +1132,7 @@ async function doneReading() {
 function results() {
   const out = {}, info = new Map(S.books.flatMap(b => b.problems.flatMap(p => itemsOf(p).map(x => [x.id, { book: b.title, page: label(b, p.page), no: p.no + (x.part ? ' ' + x.part : ''), title: p.title, level: p.level }]))));
   const weekOf = at => out[Sync.week(at)] ||= { kind: 'math-helper-result', version: 1, tries: [], quiz: [], days: {} };
-  const keep = t => ({ r: t.r, at: t.at, read: t.read || undefined, miss: t.miss || undefined, cause: t.cause, why: t.why, ask: t.ask || undefined, checked: t.checked, paper: t.paper });
+  const keep = t => ({ r: t.r, at: t.at, read: t.read || undefined, miss: t.miss || undefined, cause: t.cause, kind: t.kind || undefined, why: t.why || undefined, ask: t.ask || undefined, checked: t.checked, paper: t.paper });
   for (const id of Object.keys(S.log).sort()) {
     const past = S.past[id] || 0; let n = 0;
     S.log[id].forEach((t, i, all) => {

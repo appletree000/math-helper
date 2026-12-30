@@ -98,6 +98,14 @@ const Grader = (() => {
   const SCENES = '"장면"이라고 적힌 이미지들은 아이가 연습장에 손으로 푼 풀이를 찍은 사진이거나 동영상에서 뽑은 장면이고, 찍은 순서대로 있다. 같은 쪽이 여러 장면에 나올 수 있고, 옆으로 돌아가 있거나 일부만 보일 수 있다. 여러 장면을 합쳐서 읽어라.';
   const BOOK = '"문제집 N쪽 그림"은 인쇄된 문제집이다. 문제의 내용과 보기, 그림은 여기서 읽는다. 거기에 인쇄된 글과 수는 아이의 답이 아니고, 빨간 O, X는 전에 채점한 표시이니 무시한다. "정답 그림"은 답지에서 잘라 낸 것이라 옆 문제의 일부가 함께 보일 수 있다. 아이의 답은 "장면" 이미지에서만 찾는다.';
 
+  // 틀린 까닭의 자세한 종류: [큰 까닭, 부모님께 보일 이름]. 저장된 기록에 쓰이므로 이름표(왼쪽)는 바꾸지 않는다.
+  const KINDS = {
+    sum: ['calc', '덧셈, 뺄셈 실수'], times: ['calc', '곱셈, 나눗셈 실수'], point: ['calc', '소수점 자리 실수'], zero: ['calc', '자릿값이나 0 실수'], frac: ['calc', '약분, 통분 실수'],
+    copy: ['read', '수를 잘못 옮김'], cond: ['read', '조건을 놓침'], asked: ['read', '묻는 것과 다른 답'],
+    way: ['other', '식이나 푸는 방법이 다름'], idea: ['other', '개념을 헷갈림'], part: ['other', '끝까지 풀지 않음'],
+    nowork: ['unknown', '풀이가 안 보임'], unsure: ['unknown', '까닭이 분명하지 않음']
+  };
+
   const RULES = `너는 초등학교 6학년 수학 문제집을 채점하는 꼼꼼한 채점자다.
 ${SCENES}
 ${BOOK}
@@ -131,9 +139,15 @@ cause에는 판정을 마친 뒤, wrong인 항목의 틀린 까닭을 아이의 
 - calc: 푸는 방법과 식은 맞는데 더하기, 빼기, 곱하기, 나누기, 약분, 소수점 같은 단순 계산이 틀렸다.
 - read: 문제를 제대로 읽지 않았다. 문제의 수나 조건을 잘못 옮겼거나 빠뜨렸거나, 묻는 것과 다른 것을 답했다.
 - other: 푸는 방법이나 개념을 잘못 알았거나 그 밖의 까닭이다.
-- unknown: 풀이 과정이 보이지 않거나 까닭이 확실하지 않다. 짐작해서 calc나 read로 하지 않는다.
+- unknown: 풀이 과정이 보이지 않거나 까닭이 확실하지 않다. 짐작해서 calc나 read, other로 하지 않는다. 다만 풀이가 보이면 식을 한 줄씩 따라가며 처음 어긋난 곳을 찾아본 뒤에 고른다.
 - none: wrong이 아닌 항목이다.
-why에는 cause가 calc나 read일 때만 풀이의 어디에서 그랬는지 부모님이 볼 수 있게 한 문장으로 짧게 적는다. 정답은 적지 않는다. 그 밖에는 빈 문자열로 둔다.
+kind에는 고른 cause에 딸린 자세한 종류를 하나만 고른다.
+- calc이면: sum(덧셈, 뺄셈, 받아올림, 받아내림), times(곱셈, 나눗셈), point(소수점을 빠뜨리거나 잘못 찍음), zero(몫이나 곱의 0을 빠뜨리거나 더 씀, 자리를 밀려 씀), frac(약분, 통분)
+- read이면: copy(문제나 풀이의 수를 잘못 옮겨 씀), cond(조건을 놓치거나 다르게 읽음), asked(묻는 것과 다른 것을 답함)
+- other이면: way(식을 잘못 세우거나 푸는 방법이 다름), idea(개념이나 낱말의 뜻을 잘못 앎), part(맞게 풀다가 멈추거나 일부만 답함)
+- unknown이면: nowork(답만 있고 풀이가 보이지 않음), unsure(풀이는 보이지만 까닭이 분명하지 않음)
+- none이면: none
+why에는 wrong인 항목마다 풀이의 어디에서 어긋났는지 부모님이 볼 수 있게 한 문장으로 짧게 적는다. unknown이면 무엇이 보이지 않거나 분명하지 않은지 적고, 짐작한 것을 사실처럼 적지 않는다. 정답은 적지 않는다. wrong이 아니면 빈 문자열로 둔다.
 모든 항목을 하나씩 빠짐없이 results에 넣는다.`;
 
   function describe(x) {
@@ -146,13 +160,14 @@ why에는 cause가 calc나 read일 때만 풀이의 어디에서 그랬는지 �
   async function grade(key, blobs, items, refs, extra = '') {
     const data = await askJson(key, blobs, RULES + (extra ? '\n\n' + extra : '') + '\n\n채점할 항목\n\n' + items.map(describe).join('\n\n'), {
       results: { type: 'array', items: {
-        type: 'object', additionalProperties: false, required: ['id', 'read', 'verdict', 'miss', 'cause', 'why'],
+        type: 'object', additionalProperties: false, required: ['id', 'read', 'verdict', 'miss', 'cause', 'kind', 'why'],
         properties: {
           id: { type: 'string', enum: items.map(x => x.id) },
           read: { type: 'string' },
           verdict: { type: 'string', enum: ['correct', 'wrong', 'unreadable', 'not_found', 'other_problem'] },
           miss: { type: 'string' },
           cause: { type: 'string', enum: ['calc', 'read', 'other', 'unknown', 'none'] },
+          kind: { type: 'string', enum: [...Object.keys(KINDS), 'none'] },
           why: { type: 'string' }
         }
       } }
@@ -172,7 +187,8 @@ why에는 cause가 calc나 read일 때만 풀이의 어디에서 그랬는지 �
       // 틀린 문제에 정답이 섞여 나오면 화면에 싣지 않는다.
       if (r.verdict === 'wrong') {
         r.cause = ['calc', 'read', 'other'].includes(mine[0].cause) ? mine[0].cause : 'unknown';
-        r.why = r.cause === 'calc' || r.cause === 'read' ? String(mine[0].why || '').slice(0, 120) : '';
+        r.kind = KINDS[mine[0].kind]?.[0] === r.cause ? mine[0].kind : '';  // 큰 까닭과 어긋나면 비워 둔다
+        r.why = String(mine[0].why || '').slice(0, 120);
         const flat = s => s.replace(/\s+/g, ''), a = flat(x.a);
         if (/정답|맞는\s*답|답지/.test(r.read) || flat(r.read) === a) r.read = '';
         if (/정답|답지/.test(r.miss) || flat(r.miss).includes(a) || leaks(r.miss, x)) r.miss = '풀이와 답을 다시 살펴봐요';
@@ -218,5 +234,5 @@ why에는 cause가 calc나 read일 때만 풀이의 어디에서 그랬는지 �
     throw new GradeError('hint');
   }
 
-  return { grade, hint, checkKey, leaks, GradeError };
+  return { grade, hint, checkKey, leaks, GradeError, KINDS };
 })();
