@@ -38,7 +38,7 @@ function pickQuiz(sunday) {
     const rate = rs => { const k = rs.filter(r => r.known); return k.length ? k.filter(r => r.first.includes('X')).length / k.length : 0; }, unit = rate(rows), base = S.old.base?.[b.title] || 0;
     rows.forEach((r, i) => {
       const { p, old, logs } = r, xs = itemsOf(p), seen = S.old.seen[p.id] || 0, paper = seen >= since ? old.split('|').at(-1) : '';
-      const recent = logs.map(l => l.filter(t => t.at >= since && t.r !== 'H')), last = testsOf(p).at(-1);
+      const recent = logs.map(l => l.filter(t => t.at >= since && !isAid(t))), last = testsOf(p).at(-1);
       const missedAt = Math.max(0, ...logs.flat().filter(t => t.r === 'X').map(t => t.at));
       const end = Math.max(old.lastIndexOf('T'), old.lastIndexOf('F')), oldPass = end >= 0 && old[end] === 'T' && end > old.lastIndexOf('X') && !old.slice(end).includes('|') && !missedAt;
       r.failed = last ? last.r === 'F' : end >= 0 && old[end] === 'F' && !missedAt;

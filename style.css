@@ -88,10 +88,10 @@ aside li{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;padding:10p
 .praise b{display:block;font-size:34px;line-height:1.15;color:var(--deep)}.praise .big{background:var(--sun)}.praise .big b{font-size:48px}.praise span{font-size:15px;font-weight:700}
 .asked{margin-top:16px;font-weight:700}.others>details{padding-left:18px}
 aside li>p,.fix,.hint{width:100%}aside li p{font-size:15px;color:var(--soft);white-space:pre-line}
-.cells{display:flex}.cells i{flex:none;width:36px}.cells .h{background:#fff3c4;color:var(--deep)}
+.cells{display:flex}.cells i{flex:none;width:36px}.cells .h,.cells .v{background:#fff3c4;color:var(--deep)}
 .cells i{height:34px;margin-left:-2px;border:2px solid #59a5dc;font:700 20px/30px Arial,sans-serif;text-align:center;color:var(--red)}
 .todo .names{font-size:19px;font-weight:700;color:var(--deep)}
-.ask{min-height:44px;margin-left:auto;padding:4px 16px;background:#fff;box-shadow:inset 0 0 0 2px #a9c8e6;color:var(--deep);font-size:15px;font-weight:700}.hint{background:#fff3c4;border-radius:12px;padding:12px 14px}aside .hint p{color:var(--ink);font-size:17px}.hint small{display:block;margin-top:8px;font-size:15px;color:var(--soft)}
+a.ask{display:inline-flex;align-items:center;border-radius:12px;text-decoration:none}.ask{min-height:44px;margin-left:auto;padding:4px 16px;background:#fff;box-shadow:inset 0 0 0 2px #a9c8e6;color:var(--deep);font-size:15px;font-weight:700}.hint{background:#fff3c4;border-radius:12px;padding:12px 14px}aside .hint p{color:var(--ink);font-size:17px}.hint small{display:block;margin-top:8px;font-size:15px;color:var(--soft)}
 .fix{display:flex;flex-wrap:wrap;gap:6px}.fix button{min-height:44px;padding:4px 12px;background:var(--sky);font-size:15px}.fix small{width:100%;font-size:15px}
 
 /* 문제집을 나란히 할 때 */

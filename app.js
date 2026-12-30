@@ -3,9 +3,9 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const CELLS = 5;       // O/X 칸 수 = 풀 수 있는 횟수
 const MAIN = 'course';  // 만점왕 배분표의 이름. 처음부터 쓰던 값이라 바꾸지 않는다
-const HINT_AFTER = 2;  // 쎈 C단계 문제를 이만큼 틀리면 힌트를 쓸 수 있다. 다른 문제에는 힌트가 없다
+const HINT_AFTER = 2;  // 힌트가 있는 문제(쎈 C단계, 최상위 6-1의 1차)를 이만큼 틀리면 힌트나 영상을 쓸 수 있다
 const HINT_PER = 2;    // 단원마다 생기는 힌트 수. 남으면 다음 단원에 쓴다
-const HINT_MORE = 2;   // 힌트를 쓴 뒤에 더 풀 수 있는 횟수
+const HINT_MORE = 2;   // 힌트나 영상을 본 뒤에 더 풀 수 있는 횟수
 const REPEAT = 2;      // 한 분량에서 같은 실수가 이만큼 나오면 부모님께 알린다
 const STAR_AFTER = 3;  // 한 문제를 이만큼 틀리면 별표 도장을 찍을지 부모님께 알린다
 const PITCH = 34;      // 앱이 그려 넣는 칸의 크기(문제지 그림 기준)
@@ -33,7 +33,7 @@ const Store = (() => {
   };
 })();
 
-// courses: 문제집마다의 배분표 { name, units: 단원별 하루 분량, round: 몇 차인지, begin: 앱으로 시작한 날(그 앞은 종이로 끝낸 날), first: 힌트를 세기 시작한 단원(1차 1단원이 0) }, spent: 배분표마다 쓴 힌트 수
+// courses: 문제집마다의 배분표 { name, units: 단원별 하루 분량, round: 몇 차인지, begin: 앱으로 시작한 날(그 앞은 종이로 끝낸 날), first: 힌트를 세기 시작한 단원(1차 1단원이 0), help: 하루마다 생기는 힌트와 영상 { hint, video, rounds: 몇 차까지 } }, spent: 배분표마다 쓴 힌트 수(영상은 '배분표/video')
 // books: 문제집들, log: 항목별 시도(지난 회차 포함), past: 지난 회차까지의 시도 수, read: 읽은 개념 쪽, plan: 부모님이 정한 분량(문제집별), hints: 준 힌트(항목별)
 // quiz: 일요일 오답시험, old: 종이로 푼 지난 기록(둘 다 quiz.js)
 // days: 날짜별로 한 일, wait: 채점을 못 해 사진을 맡겨 둔 분량, note: 엄마의 한마디, phone: 엄마 번호, dad: 아빠 번호, backup: 마지막 백업 때
@@ -49,12 +49,13 @@ const isToday = at => new Date(at).toDateString() === new Date().toDateString();
 const itemsOf = p => p.parts ? p.parts.map(t => ({ ...t, essay: p.essay, part: t.name })) : [p];
 const logOf = x => S.log[x.id] || [];
 const tries = x => logOf(x).slice(S.past[x.id] || 0);  // 이번 회차에 푼 것
+const isAid = t => t.r === 'H' || t.r === 'V';  // H 힌트, V 영상. 푼 것이 아니다
 const isRight = x => tries(x).some(t => t.r === 'O');
 const isAsked = x => { const t = tries(x).at(-1); return !!t && t.r === 'X' && !!t.ask; };  // 아이가 채점을 확인해 달라고 한 문제
-// 다섯 번 풀었거나, 힌트를 쓴 뒤 두 번 더 틀린 문제. 부모님과 함께 본다.
+// 다섯 번 풀었거나, 힌트나 영상을 본 뒤 두 번 더 틀린 문제. 부모님과 함께 본다. 둘 다 봤으면 나중 것부터 센다.
 const isOut = x => {
   if (isRight(x) || isAsked(x)) return false;
-  const t = tries(x), h = t.findIndex(y => y.r === 'H');
+  const t = tries(x), h = t.findLastIndex(isAid);
   return h < 0 ? t.length >= CELLS : t.slice(h + 1).length >= HINT_MORE;
 };
 const isOpen = x => !isRight(x) && !isOut(x);
@@ -257,18 +258,25 @@ const toRead = s => begun(s) ? [] : s.reads.filter(id => !S.read[readKey(s, id)]
 const howMuch = s => `${s.reads.length ? '개념 읽기와 ' : ''}${s.problems.length}문제`;
 
 /* ---------- 힌트를 쓸 수 있는지 ----------
-   쎈의 C단계에만 있다. 앱으로 시작한 단원부터 HINT_PER개씩 생기고 남으면 저축된다(종이로 끝낸 단원의 것은 없다). 한 문제에 하나만 쓰고, 쓰면 칸에 H를 적는다. */
+   쎈은 C단계에만 있다. 앱으로 시작한 단원부터 HINT_PER개씩 생기고 남으면 저축된다(종이로 끝낸 단원의 것은 없다). 한 문제에 하나만 쓰고, 쓰면 칸에 H를 적는다.
+   배분표에 help가 있는 문제집(최상위 6-1)은 1차에만 있다. 채점을 받은 날마다 힌트와 영상이 하나씩 생기고(지금 연 날 포함) 남으면 다음 날에 쓴다. 영상은 주소(video)가 있는 문제에만 있고 칸에 V를 적는다. */
+const helpOf = flow => { const c = course(flow); return c?.help && c.round <= c.help.rounds ? c.help : null; };
 const hasHints = s => s.problems.some(isHard);
-function hintsLeft(flow, unit = 0) {
-  const c = course(flow);
+function hintsLeft(s, unit = 0, kind = 'hint') {
+  const flow = s.flow, c = course(flow), h = helpOf(flow);
   if (!c) return 0;
+  if (h) return Math.max(0, h[kind] * sets().filter(d => d.flow === flow && !d.before && (d.id === s.id || begun(d))).length - (S.spent[kind === 'video' ? flow + '/video' : flow] || 0));
   const seen = sets().filter(s => s.flow === flow).flatMap(s => s.before ? s.units : s.problems.filter(p => itemsOf(p).some(x => tries(x).length)).map(p => p.unit));
   return Math.max(0, HINT_PER * ((c.round - 1) * c.units.length + Math.max(unit, ...seen) + 1 - (c.first || 0)) - (S.spent[flow] || 0));
 }
 const unitsIn = s => Math.max(...s.problems.map(p => p.unit ?? 0));
-const wantsHint = x => isHard(x.p) && isOpen(x) && wrongs(x).length >= HINT_AFTER && !itemsOf(x.p).some(y => S.hints[y.id]);
-const mayHint = (s, x) => wantsHint(x) && hintsLeft(s.flow, x.p.unit) > 0;
+const wantsHint = (s, x) => (helpOf(s.flow) || isHard(x.p)) && isOpen(x) && wrongs(x).length >= HINT_AFTER && !itemsOf(x.p).some(y => S.hints[y.id]);
+const mayHint = (s, x) => wantsHint(s, x) && hintsLeft(s, x.p.unit) > 0;
 const canHint = (s, x) => mayHint(s, x) && !isAsked(x);
+const sawVideo = p => itemsOf(p).some(y => tries(y).some(t => t.r === 'V'));
+const wantsVideo = (s, x) => !!helpOf(s.flow) && !!x.p.video && isOpen(x) && wrongs(x).length >= HINT_AFTER && !sawVideo(x.p);
+const canVideo = (s, x) => wantsVideo(s, x) && !isAsked(x) && hintsLeft(s, 0, 'video') > 0;
+const laterDay = s => helpOf(s.flow) ? '다음 날' : '다음 단원';
 
 /* ---------- 문제지 위의 칸과 O/X ---------- */
 const pitchOf = x => +x.pitch || PITCH;
@@ -297,7 +305,7 @@ function mark(x, i, r, fresh) {
   const cell = extra ? `<g class="grid"><rect x="${cx - EXTRA / 2}" y="${cy - EXTRA / 2}" width="${EXTRA}" height="${EXTRA}"/></g>` : '';
   // 오답시험에서 맞으면 동그라미 안에 '오', 틀리면 '오' 밑에 X
   if (r === 'T' || r === 'F') return cell + `<g transform="translate(${+cx} ${+cy}) scale(${k})"><g class="test${fresh ? ' pop' : ''}">${r === 'T' ? '<circle r="24"/><text y="12">오</text>' : '<path d="M-17-10C-7 0 6 10 18 24M18-11C7 0-7 12-18 24"/><circle cy="-27" r="14"/><text class="small" y="-20">오</text>'}</g></g>`;
-  const shape = r === 'H' ? '<path d="M-17-21V21M17-21V21M-17 0H17"/>' : r === 'O'
+  const shape = r === 'H' ? '<path d="M-17-21V21M17-21V21M-17 0H17"/>' : r === 'V' ? '<path d="M-19-21L0 21L19-21"/>' : r === 'O'
     ? '<path d="M4-23C-14-26-25-12-23 3-21 18-7 25 8 21 22 17 27 1 20-12 15-21 5-25-6-21"/>'
     : '<path d="M-19-20C-8-8 6 6 20 21M20-21C8-8-7 6-20 20"/>';
   return cell + `<g transform="translate(${+cx} ${+cy}) scale(${k})"><g${fresh ? ' class="pop"' : ''}>${shape}</g></g>`;
@@ -305,9 +313,9 @@ function mark(x, i, r, fresh) {
 
 // 하위 문제가 있는 번호의 도장 칸에는 전체 결과를 쓴다. 하위 문제가 모두 맞은 회차에 O가 된다.
 function whole(p) {
-  const xs = itemsOf(p), done = xs.map(x => tries(x).filter(t => t.r !== 'H')), n = Math.max(...done.map(t => t.length)), out = [];
+  const xs = itemsOf(p), done = xs.map(x => tries(x).filter(t => !isAid(t))), n = Math.max(...done.map(t => t.length)), out = [];
   for (let i = 0; i < n && out[out.length - 1] !== 'O'; i++) out.push(done.every(ts => ts.slice(0, i + 1).some(t => t.r === 'O')) ? 'O' : 'X');
-  for (const x of xs) { const h = tries(x).findIndex(t => t.r === 'H'); if (h >= 0) out.splice(h, 0, 'H'); }
+  for (const x of xs) tries(x).forEach((t, i) => { if (isAid(t)) out.splice(i, 0, t.r); });
   return out;
 }
 
@@ -352,11 +360,11 @@ function pageView(set, id) {
 
 /* ---------- 푸는 화면 ---------- */
 function rowView(set, x) {
-  const t = tries(x), last = t.filter(y => y.r !== 'H').at(-1), note = view.notes[x.id], h = S.hints[x.id];
+  const t = tries(x), last = t.filter(y => !isAid(y)).at(-1), note = view.notes[x.id], h = S.hints[x.id];
   const boxes = Array.from({ length: Math.max(CELLS, t.length) }, (_, i) => `<i class="${t[i] ? t[i].r.toLowerCase() : ''}">${t[i] ? t[i].r : ''}</i>`).join('');
   const msg = [];
   if (isAsked(x)) msg.push('부모님께 확인을 부탁했어요.');
-  if (isOut(x)) msg.push(h ? '힌트를 보고도 어려웠던 문제예요. 엄마와 함께 봐요.' : '다섯 번 풀었어요. 부모님과 함께 봐요.');
+  if (isOut(x)) msg.push(h ? '힌트를 보고도 어려웠던 문제예요. 엄마와 함께 봐요.' : t.some(isAid) ? '영상을 보고도 어려웠던 문제예요. 엄마와 함께 봐요.' : '다섯 번 풀었어요. 부모님과 함께 봐요.');
   if (note === 'not_found') msg.push('사진에서 못 찾았어요. 다시 찍어 주세요.');
   else if (note === 'other_problem') msg.push('다른 쪽 문제를 푼 것 같아요. 쪽수와 번호를 확인해 주세요.');
   else if (note === 'unreadable') msg.push('글씨가 잘 안 보였어요. 다시 찍어 주세요.');
@@ -367,11 +375,13 @@ function rowView(set, x) {
   const got = stampsOf(x), seal = k => got.includes(k) ? `<b class="seal ${k}">${k === 'star' ? '<span aria-label="별표">★</span>' : STAMPS[k].name}</b>` : '';
   const stamps = got.map(k => `<p class="say">${STAMPS[k].say}</p>`).join('');
   const hint = h ? `<div class="hint"><b>힌트</b><p>${esc(h.text)}</p>${view.parent && h.work ? `<small>풀이를 본 내용: ${esc(h.work)}</small>` : ''}</div>`
-    : canHint(set, x) && !view.busy ? `<button class="ask" data-hint="${esc(x.id)}">힌트 쓰기 (${hintsLeft(set.flow, x.p.unit)}개 남음)</button>` : '';
+    : canHint(set, x) && !view.busy ? `<button class="ask" data-hint="${esc(x.id)}">힌트 쓰기 (${hintsLeft(set, x.p.unit)}개 남음)</button>` : '';
+  const video = t.some(y => y.r === 'V') && x.p.video ? `<a class="ask" href="${esc(x.p.video)}" target="_blank" rel="noopener">영상 다시 보기</a>`
+    : canVideo(set, x) && !view.busy ? `<button class="ask" data-video="${esc(x.id)}">영상 보기 (${hintsLeft(set, 0, 'video')}개 남음)</button>` : '';
   const id = esc(x.id);
   const doubt = view.parent || view.busy || t.at(-1)?.r !== 'X' || last.checked ? '' : `<button class="doubt" data-ask="${id}">${last.ask ? '확인받지 않고 다시 풀게요' : last.read ? '내가 쓴 답과 달라요' : '채점을 확인해 주세요'}</button>`;
-  const fix = view.parent ? `<div class="fix"><button data-fix="O" data-id="${id}">O로</button><button data-fix="X" data-id="${id}">X로</button><button data-fix="del" data-id="${id}">마지막 지우기</button>${h ? `<button data-fix="hint" data-id="${id}">힌트 지우기</button>` : ''}${got.length ? `<button data-unstamp="${id}">도장 지우기</button>` : ''}<button data-fix="show" data-id="${id}">정답 보기</button></div>` : '';
-  return `<li class="${isRight(x) ? 'right' : ''}"><span class="name"><span>${seal('star')}<button class="num" data-jump="${id}" aria-label="${esc(x.name)} 문제 보기">${esc(x.name)}</button></span>${seal('care')}</span><span class="cells" aria-label="${t.map(y => y.r).join(' ') || '아직 안 풀었어요'}">${boxes}</span>${msg.length ? `<p>${esc(msg.join('\n'))}</p>` : ''}${stamps}${doubt}${hint}${fix}</li>`;
+  const fix = view.parent ? `<div class="fix"><button data-fix="O" data-id="${id}">O로</button><button data-fix="X" data-id="${id}">X로</button><button data-fix="del" data-id="${id}">마지막 지우기</button>${h ? `<button data-fix="hint" data-id="${id}">힌트 지우기</button>` : ''}${t.some(y => y.r === 'V') ? `<button data-fix="video" data-id="${id}">영상 지우기</button>` : ''}${got.length ? `<button data-unstamp="${id}">도장 지우기</button>` : ''}<button data-fix="show" data-id="${id}">정답 보기</button></div>` : '';
+  return `<li class="${isRight(x) ? 'right' : ''}"><span class="name"><span>${seal('star')}<button class="num" data-jump="${id}" aria-label="${esc(x.name)} 문제 보기">${esc(x.name)}</button></span>${seal('care')}</span><span class="cells" aria-label="${t.map(y => y.r).join(' ') || '아직 안 풀었어요'}">${boxes}</span>${msg.length ? `<p>${esc(msg.join('\n'))}</p>` : ''}${stamps}${doubt}${hint}${video}${fix}</li>`;
 }
 
 // 문제 목록. 다시 풀 문제를 맨 위에 두고 맞은 문제는 접는다. 세로 화면에서는 .rest를 단추로 펼친다.
@@ -395,7 +405,7 @@ const clock = at => new Date(at).toLocaleTimeString('ko-KR', { hour: 'numeric', 
 function score(set) {
   const all = allItems(set), ok = set.problems.filter(solved), fixed = ok.filter(p => itemsOf(p).some(x => wrongs(x).length)).length, names = xs => xs.map(x => x.name);
   return { total: set.problems.length, once: ok.length - fixed, fixed, done: isDone(set), parked: isParked(set), begun: begun(set),
-    hard: names(all.filter(x => wrongs(x).length > 1)), out: names(all.filter(isOut)), asked: names(all.filter(isAsked)), hint: names(all.filter(x => S.hints[x.id])),
+    hard: names(all.filter(x => wrongs(x).length > 1)), out: names(all.filter(isOut)), asked: names(all.filter(isAsked)), hint: names(all.filter(x => S.hints[x.id])), video: names(all.filter(x => tries(x).some(t => t.r === 'V'))),
     care: names(all.filter(x => misses(x).some(t => t.care === 'ask'))), star: names(all.filter(x => misses(x).some(t => t.star === 'ask'))) };
 }
 
@@ -417,7 +427,7 @@ function linesOf(r) {
   if (r.sum.quiz) return [`${clock(r.from)}~${clock(r.to)}`, `${r.sum.total}문제 중 맞음 ${r.sum.once}`, ...(r.sum.bad.length ? [`틀림: ${r.sum.bad.join(', ')}`] : [])];
   const m = r.sum, left = m.total - m.once - m.fixed, some = (t, xs) => xs?.length ? [`${t}: ${xs.join(', ')}`] : [];
   return [`${clock(r.from)}~${clock(r.to)}`, ...(m.begun ? [`${m.total}문제 중 한 번에 맞힘 ${m.once}, 고쳐서 맞힘 ${m.fixed}${left ? `, 남음 ${left}` : ''}`] : [`${m.total}문제`]),
-    ...some('두 번 이상 틀림', m.hard), ...some('엄마와 함께 볼 문제', m.out), ...some('힌트 씀', m.hint), ...some('확인할 문제', m.asked),
+    ...some('두 번 이상 틀림', m.hard), ...some('엄마와 함께 볼 문제', m.out), ...some('힌트 씀', m.hint), ...some('영상 봄', m.video), ...some('확인할 문제', m.asked),
     ...some('주의 도장 확인(같은 실수 반복)', m.care), ...some('별표 도장 확인(3번 이상 틀림)', m.star)];
 }
 const report = k => [`[수학] ${dayName(k)}`, ...dayRows(k).map(r => `\n${r.name} ${stateOf(r.sum)}\n${r.range}\n${linesOf(r).join('\n')}`)].join('\n');
@@ -451,12 +461,13 @@ function guide(set) {
   }
   const books = toRead(set);
   if (books.length) return `<h2>먼저 개념을 읽어요</h2><p>${esc(books.map(id => labelAt(set.book, id)).join(', '))}을 천천히 읽어요. 중요한 곳은 필기하기를 눌러 표시해도 돼요.</p><button class="main" data-act="read">다 읽었어요</button>`;
-  if (!begun(set)) return `<h2>연습장에 ${set.problems.length}문제를 풀어요</h2><p>${esc(set.range)}이에요. ${num}를 꼭 쓰고, (1), (2)가 있으면 그것도 써요. 다 풀면 글씨가 잘 보이게 사진을 찍어요.</p>${hasHints(set) ? `<p>맨 끝의 응용 문제는 <strong>${esc(testName(set.tests).replace('응용 ', ''))}만</strong> 풀어요. 응용 문제를 두 번 틀리면 힌트를 쓸 수 있어요. 지금 힌트는 ${hintsLeft(set.flow, unitsIn(set))}개예요.</p>` : set.tests.some(isTail) ? `<p>맨 끝의 HIGH LEVEL은 <strong>${esc(testName(set.tests).replace('HIGH LEVEL ', ''))}만</strong> 풀어요.</p>` : set.tests.length ? `<p>맨 끝의 서술형은 <strong>${esc(testName(set.tests).replace('서술형 ', ''))}만</strong> 풀어요. 번호 앞에 '서술형'이라고 쓰고, 풀이 과정도 써요.</p>` : ''}`;
+  if (!begun(set)) return `<h2>연습장에 ${set.problems.length}문제를 풀어요</h2><p>${esc(set.range)}이에요. ${num}를 꼭 쓰고, (1), (2)가 있으면 그것도 써요. 다 풀면 글씨가 잘 보이게 사진을 찍어요.</p>${hasHints(set) ? `<p>맨 끝의 응용 문제는 <strong>${esc(testName(set.tests).replace('응용 ', ''))}만</strong> 풀어요. 응용 문제를 두 번 틀리면 힌트를 쓸 수 있어요. 지금 힌트는 ${hintsLeft(set, unitsIn(set))}개예요.</p>` : set.tests.some(isTail) ? `<p>맨 끝의 HIGH LEVEL은 <strong>${esc(testName(set.tests).replace('HIGH LEVEL ', ''))}만</strong> 풀어요.</p>` : set.tests.length ? `<p>맨 끝의 서술형은 <strong>${esc(testName(set.tests).replace('서술형 ', ''))}만</strong> 풀어요. 번호 앞에 '서술형'이라고 쓰고, 풀이 과정도 써요.</p>` : ''}${helpOf(set.flow) ? `<p>두 번 틀린 문제에는 힌트를 쓸 수 있어요. LEVEL UP과 HIGH LEVEL은 풀이 영상도 볼 수 있어요. 지금 힌트는 ${hintsLeft(set)}개, 영상은 ${hintsLeft(set, 0, 'video')}개예요.</p>` : ''}`;
   if (!again.length) return `<h2>다시 찍을 문제</h2><p class="names">${names(first)}</p><p>아직 채점되지 않았어요.</p>`;
-  const wants = left.filter(x => wantsHint(x) && !isAsked(x)), hintable = wants.filter(x => canHint(set, x)), fixedNow = allItems(set).filter(x => view.fresh[x.id] && isRight(x) && wrongs(x).length).length;
+  const wants = left.filter(x => wantsHint(set, x)), films = left.filter(x => canVideo(set, x)), hintable = wants.filter(x => canHint(set, x)), fixedNow = allItems(set).filter(x => view.fresh[x.id] && isRight(x) && wrongs(x).length).length;
   return `${fixedNow ? `<p class="cheer">${fixedNow}개를 고쳐서 맞혔어요!</p>` : ''}<h2>다시 풀 문제 ${again.length}개</h2><p>아래에서 번호를 누르면 그 문제가 나와요. 연습장 새 자리에 ${num}를 쓰고 풀어요. 다시 푼 곳만 찍으면 돼요.</p>
     ${first.length ? `<p>${names(first)}은 아직 채점되지 않았으니 함께 찍어요.</p>` : ''}
-    ${hintable.length ? `<p>${names(hintable)}번에 힌트를 쓸 수 있어요. 남은 힌트는 ${hintsLeft(set.flow, unitsIn(set))}개예요. 안 쓰면 다음 단원에 쓸 수 있어요.</p>` : wants.length ? '<p>힌트를 다 썼어요. 문제를 천천히 다시 읽어 봐요.</p>' : ''}`;
+    ${hintable.length ? `<p>${names(hintable)}번에 힌트를 쓸 수 있어요. 남은 힌트는 ${hintsLeft(set, unitsIn(set))}개예요. 안 쓰면 ${laterDay(set)}에 쓸 수 있어요.</p>` : wants.length ? '<p>힌트를 다 썼어요. 문제를 천천히 다시 읽어 봐요.</p>' : ''}
+    ${films.length ? `<p>${names(films)}번은 풀이 영상을 볼 수 있어요. 남은 영상은 ${hintsLeft(set, 0, 'video')}개예요. 안 쓰면 다음 날에 쓸 수 있어요.</p>` : ''}`;
 }
 
 // 1차를 모두 끝내면 2차를 처음부터 시작한다.
@@ -643,7 +654,7 @@ const togetherItems = s => allItems(s).filter(x => isOut(x) && !tries(x).at(-1).
 function togetherView() {
   const rows = sets().flatMap(s => togetherItems(s).map(x => ({ s, x })));
   if (!rows.length) return '';
-  return `<h3>엄마와 함께 볼 문제</h3><p>힌트를 쓰고 두 번 더 풀었거나 다섯 번 풀었는데도 틀린 문제입니다. 함께 본 뒤 "함께 봤어요"를 누르면 여기에서 사라집니다.</p>
+  return `<h3>엄마와 함께 볼 문제</h3><p>힌트나 영상을 보고 두 번 더 풀었거나 다섯 번 풀었는데도 틀린 문제입니다. 함께 본 뒤 "함께 봤어요"를 누르면 여기에서 사라집니다.</p>
     ${rows.map(({ s, x }) => {
       const ats = new Set(wrongs(x).map(t => t.at)), pics = view.proof.map((a, i) => ({ ...a, i })).filter(a => ats.has(a.at)), h = S.hints[x.id];
       return `<div class="did"><b>${esc(s.name)} · ${esc(x.name)}</b><p>${tries(x).map(t => t.r).join(' ')}</p>
@@ -735,7 +746,7 @@ async function saveBackup() {
 function validBackup(b) {
   const d = b?.data, map = v => !!v && typeof v === 'object' && !Array.isArray(v), num = Number.isFinite;
   return b?.kind === 'math-helper-backup' && (b.version === 1 || b.version === 2) && num(b.at) && map(d) && map(b.ink) && ['log', 'past', 'read', 'plan', 'hints', 'days', 'courses', 'spent'].every(k => map(d[k]))
-    && Object.values(d.log).every(t => Array.isArray(t) && t.every(x => ['O', 'X', 'H'].includes(x.r) && num(x.at)))
+    && Object.values(d.log).every(t => Array.isArray(t) && t.every(x => ['O', 'X', 'H', 'V'].includes(x.r) && num(x.at)))
     && Object.entries(d.days).every(([k, v]) => /^\d{4}-\d\d-\d\d$/.test(k) && map(v.sets) && Object.values(v.sets).every(r => num(r.from) && num(r.to) && map(r.sum)))
     && (!d.quiz || Array.isArray(d.quiz.list) && d.quiz.list.every(q => Array.isArray(q.ids) && map(q.res) && map(q.why))) && (!d.old || map(d.old.marks) && map(d.old.seen) && isBase(d.old.base))
     && Object.values(b.ink).every(Array.isArray) && typeof d.note === 'string' && Object.values(d.spent).every(num)
@@ -863,7 +874,7 @@ async function addBooks(files) {
     if (plan?.units?.length) {
       // 부모님이 고친 분량과 지금 할 곳은 파일을 다시 넣어도 그대로 둔다.
       const cid = plan.id || MAIN, old = S.courses[cid];
-      S.courses = { ...S.courses, [cid]: { name: plan.name || '만점왕', running: !!plan.running, units: old?.edited ? old.units : plan.units, edited: !!old?.edited, round: old?.round ?? plan.begin.round, begin: old?.begin ?? plan.begin, first: old?.first ?? (plan.begin.round - 1) * plan.units.length + plan.begin.unit } };
+      S.courses = { ...S.courses, [cid]: { name: plan.name || '만점왕', running: !!plan.running, units: old?.edited ? old.units : plan.units, edited: !!old?.edited, round: old?.round ?? plan.begin.round, begin: old?.begin ?? plan.begin, first: old?.first ?? (plan.begin.round - 1) * plan.units.length + plan.begin.unit, ...(plan.help ? { help: plan.help } : {}) } };
       came.push(cid);
     }
   }
@@ -1026,7 +1037,7 @@ async function gradeLate(id) {
 async function giveHint(id) {
   const set = currentSet(), x = set && allItems(set).find(y => y.id === id);
   if (!x || view.busy || !canHint(set, x)) return;
-  if (!await ask(`<h2>${esc(x.name)} 힌트</h2><p>힌트가 ${hintsLeft(set.flow, x.p.unit)}개 남았어요. 한 문제에 하나만 쓸 수 있고, 안 쓴 힌트는 다음 단원에 쓸 수 있어요. 이 문제에 쓸까요?</p><div><button class="link" value="no">아니요</button><button class="sub" value="ok">힌트 쓰기</button></div>`)) return;
+  if (!await ask(`<h2>${esc(x.name)} 힌트</h2><p>힌트가 ${hintsLeft(set, x.p.unit)}개 남았어요. 한 문제에 하나만 쓸 수 있고, 안 쓴 힌트는 ${laterDay(set)}에 쓸 수 있어요. 이 문제에 쓸까요?</p><div><button class="link" value="no">아니요</button><button class="sub" value="ok">힌트 쓰기</button></div>`)) return;
   return work(async () => {
     busy('풀이를 보고 힌트를 생각하고 있어요');
     const frames = await Store.get('shot-' + wrongs(x).at(-1).at) || [];
@@ -1040,15 +1051,31 @@ async function giveHint(id) {
   });
 }
 
+// 풀이 영상은 출판사 화면을 새로 연다. 아이가 누른 순간에 열어야 막히지 않아서, 묻는 창의 단추가 곧 영상 주소다.
+async function watchVideo(id) {
+  const set = currentSet(), x = set && allItems(set).find(y => y.id === id);
+  if (!x || view.busy || !canVideo(set, x)) return;
+  const said = ask(`<h2>${esc(x.name)} 풀이 영상</h2><p>영상이 ${hintsLeft(set, 0, 'video')}개 남았어요. 안 쓴 영상은 다음 날에 쓸 수 있어요. 영상을 본 뒤에는 연습장에 혼자 다시 풀어요. 이 문제에 쓸까요?</p><div><button class="link" value="no">아니요</button><a class="sub" href="${esc(x.p.video)}" target="_blank" rel="noopener">영상 보기</a></div>`);
+  $('#dlg a').addEventListener('click', () => setTimeout(() => $('#dlg').close('ok')));
+  if (!await said) return;
+  S.log[id] = [...logOf(x), { r: 'V', at: Date.now() }];
+  S.spent[set.flow + '/video'] = (S.spent[set.flow + '/video'] || 0) + 1;
+  view.fresh = { [id]: true };
+  await save('log', 'spent'); await track(set); render();
+}
+
 async function fixMark(id, how) {
   const t = [...(S.log[id] || [])], mine = t.length > (S.past[id] || 0);  // 지난 회차의 표시는 고치지 않는다
-  const h = t.findLastIndex(y => y.r === 'H'), flow = currentSet()?.flow;
+  const h = t.findLastIndex(y => y.r === 'H'), v = t.findLastIndex(y => y.r === 'V'), flow = currentSet()?.flow;
   if (how === 'hint' || (how === 'del' && mine && t.at(-1).r === 'H')) {  // 힌트를 지우면 쓴 힌트를 돌려준다
     delete S.hints[id];
     if (h >= (S.past[id] || 0)) { t.splice(h, 1); S.spent[flow] = Math.max(0, (S.spent[flow] || 0) - 1); }
   }
+  else if (how === 'video' || (how === 'del' && mine && t.at(-1).r === 'V')) {
+    if (v >= (S.past[id] || 0)) { t.splice(v, 1); S.spent[flow + '/video'] = Math.max(0, (S.spent[flow + '/video'] || 0) - 1); }
+  }
   else if (how === 'del') { if (mine) t.pop(); }
-  else if (mine && t.at(-1).r !== 'H') t[t.length - 1] = { ...t[t.length - 1], r: how, miss: '', ask: false, checked: true, ...(how === 'O' && t[t.length - 1].ask ? { read: '' } : {}) };
+  else if (mine && !isAid(t.at(-1))) t[t.length - 1] = { ...t[t.length - 1], r: how, miss: '', ask: false, checked: true, ...(how === 'O' && t[t.length - 1].ask ? { read: '' } : {}) };
   else t.push({ r: how, read: '', at: Date.now(), checked: true });
   S.log[id] = t;
   view.fresh = {};
@@ -1107,6 +1134,7 @@ document.addEventListener('click', async e => {
   if (d.stamp) return stamp(d.id, d.part, d.stamp);
   if (d.unstamp) return unstamp(d.unstamp);
   if (d.hint) return giveHint(d.hint);
+  if (d.video) return watchVideo(d.video);
   if (d.seen) return markSeen(d.seen);
   if (d.jump) return jump(d.jump);
   if (d.ask) return askCheck(d.ask);
