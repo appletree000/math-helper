@@ -6,8 +6,8 @@ const MAIN = 'course';  // 만점왕 배분표의 이름. 처음부터 쓰던 �
 const HINT_AFTER = 2;  // 힌트가 있는 문제(쎈 C단계, 최상위 6-1의 1차)를 이만큼 틀리면 힌트나 영상을 쓸 수 있다
 const HINT_PER = 2;    // 단원마다 생기는 힌트 수. 남으면 다음 단원에 쓴다
 const HINT_MORE = 2;   // 힌트나 영상을 본 뒤에 더 풀 수 있는 횟수
-const REPEAT = 2;      // 한 분량에서 같은 실수가 이만큼 나오면 부모님께 알린다
-const STAR_AFTER = 3;  // 한 문제를 이만큼 틀리면 별표 도장을 찍을지 부모님께 알린다
+const REPEAT = 2;      // 한 분량에서 같은 실수가 이만큼 나오면 주의 도장을 찍는다
+const STAR_AFTER = 3;  // 한 문제를 이만큼 틀리면 별표 도장을 찍는다
 const PITCH = 34;      // 앱이 그려 넣는 칸의 크기(문제지 그림 기준)
 
 const Store = (() => {
@@ -79,35 +79,36 @@ const forAi = x => ({
   wrongs: wrongs(x).map(t => t.read).filter(Boolean)
 });
 
-/* ---------- 부모님 도장 ----------
-   채점할 때 틀린 까닭(cause)을 함께 받는다. 같은 실수가 되풀이되면 care를, 한 문제를 여러 번 틀리면 star를 'ask'로 두고 부모님께 알린다.
-   부모님이 도장을 찍으면 care나 star가 'yes'가 되고, 찍지 않고 넘기면 'no'가 된다. O, X와 틀린 횟수는 바뀌지 않는다. */
+/* ---------- 도장 ----------
+   채점할 때 틀린 까닭(cause)을 함께 받는다. 같은 실수가 되풀이되면 care(주의)를, 한 문제를 여러 번 틀리면 star(별표)를 앱이 바로 찍는다('yes').
+   부모님이 지운 도장은 'no'가 되고 다시 찍지 않는다. O, X와 틀린 횟수는 바뀌지 않는다. */
 const CAUSES = { calc: '단순 계산 실수', read: '문제를 잘못 읽음' };
 // 부모님께만 보이는 틀린 까닭. 버전 18까지의 기록에는 자세한 종류(kind)가 없다.
 const causeText = t => t?.r !== 'X' ? '' : [CAUSES[t.cause], Grader.KINDS[t.kind]?.[1]].filter(Boolean).join(', ') + (t.why ? ` (${t.why})` : '');
 const STAMPS = { care: { name: '주의', say: '문제를 끝까지 읽고, 계산을 한 번 더 확인해요.' }, star: { name: '별표', say: '중요한 문제예요. 다시 한번 살펴봐요.' } };
 const misses = x => logOf(x).filter(t => t.r === 'X');  // 지난 회차에서 아직 확인하지 않은 것도 남긴다
-const pending = x => misses(x).some(t => t.care === 'ask' || t.star === 'ask');
-const pendingItems = s => allItems(s).filter(pending);
 const isStamped = t => t.r === 'X' && (t.care === 'yes' || t.star === 'yes');
 const stampsOf = x => ['care', 'star'].filter(k => misses(x).some(t => t[k] === 'yes'));
 const newStamps = s => allItems(s).filter(x => logOf(x).some(t => isStamped(t) && t.unseen));
 
-// 채점한 뒤에 부모님께 알릴 것을 고른다.
-function flag(set) {
-  const all = allItems(set);
-  for (const c of ['calc', 'read']) {
+// 채점한 뒤에 도장을 찍는다. fixed: 부모님이 O, X를 고친 뒤이면 조건에 맞지 않게 된 도장을 거두고, 새로 찍은 것은 아이에게 알린다.
+function flag(set, fixed = false) {
+  const all = allItems(set), press = (t, k) => { if (!t[k]) { t[k] = 'yes'; if (fixed) t.unseen = true; } }, lift = (t, k) => { if (fixed && t[k] === 'yes') delete t[k]; };
+  for (const c of Object.keys(CAUSES)) {
     const same = all.flatMap(x => wrongs(x).filter(t => t.cause === c));
-    if (same.length >= REPEAT) for (const t of same) t.care ||= 'ask';
+    for (const t of same) same.length >= REPEAT ? press(t, 'care') : lift(t, 'care');
   }
-  for (const x of all) { const w = wrongs(x); if (w.length >= STAR_AFTER && !w.some(t => t.star)) w.at(-1).star = 'ask'; }
+  for (const x of all) {
+    const w = wrongs(x);
+    if (w.length < STAR_AFTER) for (const t of w) lift(t, 'star');
+    else if (!w.some(t => t.star)) press(w.at(-1), 'star');
+  }
 }
-
-// part: care(주의 도장)나 star(별표 도장), to: 찍을 도장이나 'no'
-async function stamp(id, part, to) {
-  if (!view.parent || view.busy) return;
-  S.log[id] = (S.log[id] || []).map(t => t.r === 'X' && t[part] === 'ask' ? { ...t, [part]: to, ...(to === 'no' ? {} : { unseen: true }) } : t);
-  await save('log'); render();
+// 버전 19까지 부모님 확인을 기다리던 도장('ask')도 찍는다. 바뀐 것이 있으면 true.
+function pressOld(log) {
+  let n = 0;
+  for (const ts of Object.values(log)) for (const t of ts) for (const k of ['care', 'star']) if (t[k] === 'ask') { t[k] = 'yes'; if (t.r === 'X') t.unseen = true; n++; }
+  return n > 0;
 }
 async function unstamp(id) {
   if (!view.parent || view.busy) return;
@@ -408,7 +409,7 @@ function score(set) {
   const all = allItems(set), ok = set.problems.filter(solved), fixed = ok.filter(p => itemsOf(p).some(x => wrongs(x).length)).length, names = xs => xs.map(x => x.name);
   return { total: set.problems.length, once: ok.length - fixed, fixed, done: isDone(set), parked: isParked(set), begun: begun(set),
     hard: names(all.filter(x => wrongs(x).length > 1)), out: names(all.filter(isOut)), asked: names(all.filter(isAsked)), hint: names(all.filter(x => S.hints[x.id])), video: names(all.filter(x => tries(x).some(t => t.r === 'V'))),
-    care: names(all.filter(x => misses(x).some(t => t.care === 'ask'))), star: names(all.filter(x => misses(x).some(t => t.star === 'ask'))) };
+    care: names(all.filter(x => wrongs(x).some(t => t.care === 'yes'))), star: names(all.filter(x => wrongs(x).some(t => t.star === 'yes'))) };
 }
 
 function track(set) {
@@ -430,7 +431,7 @@ function linesOf(r) {
   const m = r.sum, left = m.total - m.once - m.fixed, some = (t, xs) => xs?.length ? [`${t}: ${xs.join(', ')}`] : [];
   return [`${clock(r.from)}~${clock(r.to)}`, ...(m.begun ? [`${m.total}문제 중 한 번에 맞힘 ${m.once}, 고쳐서 맞힘 ${m.fixed}${left ? `, 남음 ${left}` : ''}`] : [`${m.total}문제`]),
     ...some('두 번 이상 틀림', m.hard), ...some('엄마와 함께 볼 문제', m.out), ...some('힌트 씀', m.hint), ...some('영상 봄', m.video), ...some('확인할 문제', m.asked),
-    ...some('주의 도장 확인(같은 실수 반복)', m.care), ...some('별표 도장 확인(3번 이상 틀림)', m.star)];
+    ...some('주의 도장(같은 실수 반복)', m.care), ...some('별표 도장(3번 이상 틀림)', m.star)];
 }
 const report = k => [`[수학] ${dayName(k)}`, ...dayRows(k).map(r => `\n${r.name} ${stateOf(r.sum)}\n${r.range}\n${linesOf(r).join('\n')}`)].join('\n');
 
@@ -562,13 +563,12 @@ function homeScreen() {
   // 지금 하는 단원만 보이고 나머지는 한데 접는다.
   const books = now.map(foldView).join('') + (now.length && others.length ? `<details class="others" data-fold="others" ${view.folds.others ? 'open' : ''}><summary><b>${cs.length ? '다른 단원 보기' : '다른 문제집 보기'}</b></summary>${others.map(foldView).join('')}</details>` : others.map(foldView).join(''));
   const late = parked.map(x => `<button class="sub" data-late="${esc(x.id)}">맡겨 둔 사진 채점하기 (${esc(x.name)})</button>`).join('');
-  const toStamp = sum(all.map(x => pendingItems(x).length)), fresh = view.parent ? [] : all.filter(x => newStamps(x).length);
+  const fresh = view.parent ? [] : all.filter(x => newStamps(x).length);
   const got = fresh.map(x => `<button class="sub" data-open="${esc(x.id)}">새 도장 보기 (${esc(x.name)})</button>`).join('');
   const extra = late + got + (finished || parked.length ? smsLink() : '');
   return `<div class="home">${Sync.line()}<div class="hero">${S.note ? `<div class="note"><b>엄마의 한마디</b><p>${esc(S.note)}</p></div>` : ''}${quizCard()}${hero}${extra ? `<div class="extra">${extra}</div>` : ''}</div>
     <section><h2>${many ? '지금 하는 단원' : cs.length ? `${course(cs[0]).round}차` : '문제집'}</h2>${books}
     ${asked ? `<p class="asked">부모님이 확인할 문제가 ${asked}개 있어요.</p>` : ''}
-    ${toStamp ? `<p class="asked">부모님이 도장을 확인할 문제가 ${toStamp}개 있어요.</p>` : ''}
     <button class="link" data-act="${view.parent ? 'leave' : 'parent'}">${view.parent ? '부모님 메뉴 닫기' : '부모님 메뉴'}</button></section>
     ${view.parent ? parentPanel() : ''}</div>`;
 }
@@ -623,9 +623,9 @@ function parentPanel() {
   const late = sets().filter(isParked), setup = view.folds.setup ?? (!S.key || !S.books.length);
   return `<section class="parent"><h2>부모님 메뉴</h2>
     ${togetherView()}
-    ${stampView()}
     ${quizParent()}
     ${dayView()}
+    ${stampView()}
     ${asked.length ? `<h3>확인할 문제</h3><p>아이가 채점을 확인해 달라고 한 문제입니다. 열어서 연습장과 견주어 보고, 맞았으면 "O로", 틀렸으면 "X로", 다시 풀게 하려면 "마지막 지우기"를 누르세요. "마지막 지우기"를 누르면 틀린 횟수에서도 빠집니다.</p>${asked.map(s => `<button class="sub" data-open="${esc(s.id)}">${esc(s.name)}: ${esc(askedItems(s).map(x => x.name).join(', '))}</button>`).join('')}` : ''}
     ${late.length ? `<h3>채점을 기다리는 사진</h3><p>${esc(late.map(s => s.name).join(', '))}. 인터넷과 API 요금을 확인한 뒤 처음 화면 위의 "맡겨 둔 사진 채점하기"를 누르세요.</p>` : ''}
     <h3>엄마의 한마디</h3><p>아이의 처음 화면 맨 위에 보입니다. 비우고 저장하면 사라집니다.</p>
@@ -674,24 +674,21 @@ async function markSeen(id) {
   await save('log'); render();
 }
 
-// 도장을 찍을지 확인할 문제. 까닭은 앱이 짐작한 것이므로 부모님이 사진을 보고 정한다.
+// 요즘 찍은 도장. 까닭은 앱이 짐작한 것이므로, 잘못 찍힌 것은 부모님이 사진을 보고 지울 수 있다.
+const stampedItems = s => allItems(s).filter(x => misses(x).some(t => isStamped(t) && Date.now() - t.at < KEEP_DAYS * 864e5));
 function stampView() {
-  const rows = sets().flatMap(s => pendingItems(s).map(x => ({ s, x })));
+  const rows = sets().flatMap(s => stampedItems(s).map(x => ({ s, x })));
   if (!rows.length) return '';
-  return `<h3>도장 확인할 문제</h3><p>한 분량에서 같은 실수를 ${REPEAT}번 이상 했거나, 한 문제를 ${STAR_AFTER}번 이상 틀렸습니다. 까닭은 앱이 풀이를 보고 짐작한 것이니 연습장 사진을 보고 정해 주세요. 도장을 찍어도 O, X는 그대로입니다.</p>
+  return `<details data-fold="stamps" ${view.folds.stamps ? 'open' : ''}><summary><b>찍은 도장</b><small>최근 ${KEEP_DAYS}일 ${rows.length}문제</small></summary><p>한 분량에서 같은 실수를 ${REPEAT}번 이상 하면 주의, 한 문제를 ${STAR_AFTER}번 이상 틀리면 별표를 앱이 찍습니다. 따로 하실 일은 없고, 잘못 찍힌 것만 지우면 됩니다.</p>
     ${rows.map(({ s, x }) => {
-      const care = misses(x).filter(t => t.care === 'ask'), star = misses(x).some(t => t.star === 'ask'), id = esc(x.id);
-      const ats = new Set((star ? misses(x) : care).map(t => t.at)), pics = view.proof.map((a, i) => ({ ...a, i })).filter(a => ats.has(a.at));
-      const press = (part, to, text, cls = 'sub') => `<button class="${cls}" data-stamp="${to}" data-part="${part}" data-id="${id}">${text}</button>`;
-      return `<div class="did"><b>${esc(s.name)} · ${esc(x.name)}</b>
-        ${(star ? misses(x) : care).map(t => `<p>${niceDate(t.at)} 쓴 답: ${esc(t.read || '없음')}${causeText(t) ? ` · ${esc(causeText(t))}` : ''}</p>`).join('')}
-        ${pics.length ? `<div class="album">${pics.map(a => `<button data-proof="${a.i}"><img src="${a.url}" alt="연습장 사진"><small>${niceDate(a.at)} ${clock(a.at)}</small></button>`).join('')}</div>` : '<p>남아 있는 연습장 사진이 없습니다.</p>'}
-        ${care.length ? `<div class="line">${press('care', 'yes', '주의 도장 찍기')}${press('care', 'no', '주의 없이 넘기기', 'link')}</div>` : ''}
-        ${star ? `<div class="line">${press('star', 'yes', '★ 별표 도장 찍기')}${press('star', 'no', '별표 없이 넘기기', 'link')}</div>` : ''}
-        <button class="link" data-open="${esc(s.id)}">문제 열어 보기</button></div>`;
-    }).join('')}`;
+      const got = stampsOf(x), ts = got.includes('star') ? misses(x) : misses(x).filter(isStamped), ats = new Set(ts.map(t => t.at)), pics = view.proof.map((a, i) => ({ ...a, i })).filter(a => ats.has(a.at));
+      return `<div class="did"><b>${esc(s.name)} · ${esc(x.name)} (${got.map(k => STAMPS[k].name).join(', ')})</b>
+        ${ts.map(t => `<p>${niceDate(t.at)} 쓴 답: ${esc(t.read || '없음')}${causeText(t) ? ` · ${esc(causeText(t))}` : ''}</p>`).join('')}
+        ${pics.length ? `<div class="album">${pics.map(a => `<button data-proof="${a.i}"><img src="${a.url}" alt="연습장 사진"><small>${niceDate(a.at)} ${clock(a.at)}</small></button>`).join('')}</div>` : ''}
+        <div class="line"><button class="link" data-unstamp="${esc(x.id)}">도장 지우기</button><button class="link" data-open="${esc(s.id)}">문제 열어 보기</button></div></div>`;
+    }).join('')}</details>`;
 }
-const proofTimes = () => new Set(sets().flatMap(s => [...pendingItems(s).flatMap(misses), ...togetherItems(s).flatMap(wrongs)].map(t => t.at)));
+const proofTimes = () => new Set(sets().flatMap(s => [...stampedItems(s).flatMap(misses), ...togetherItems(s).flatMap(wrongs)].map(t => t.at)));
 async function loadProof() {
   const list = [];
   try { for (const at of proofTimes()) for (const f of (await Store.get('done/' + at))?.frames || []) list.push({ at, file: f }); } catch (e) { console.error('proof', e); }
@@ -762,7 +759,7 @@ async function restoreBackup(file) {
   if (!await ask(`<h2>${niceDate(b.at)} 백업으로 되살리기</h2><p>지금 이 패드의 O, X와 필기, 분량이 백업한 때의 것으로 바뀝니다. 그 뒤에 푼 기록은 사라집니다.</p>${BUTTONS}`)) return;
   b.data.courses = { ...S.courses, ...b.data.courses };  // 백업한 뒤에 넣은 문제집의 배분표는 남긴다
   for (const k of BACKUP) if (b.data[k] !== undefined) S[k] = b.data[k];  // 오답시험이 없던 때의 백업이면 지금 것을 둔다
-  S.wait = {};
+  S.wait = {}; pressOld(S.log);
   await save(...BACKUP, 'wait');
   for (const k of await Store.keys()) if (String(k).startsWith('ink-') && !(k in b.ink)) await Store.del(k);
   for (const [k, v] of Object.entries(b.ink)) if (k.startsWith('ink-')) await Store.set(k, v);
@@ -1024,7 +1021,7 @@ async function keepShots(at, frames) {
     const live = new Set(sets().filter(s => !isDone(s)).map(s => 'photo/' + s.id));
     for (const q of S.quiz.list) if (!q.done) live.add('photo/quiz/' + q.day);
     for (const k of await Store.keys()) if (String(k).startsWith('photo/') && !live.has(k)) await Store.del(k);
-    const proof = proofTimes();  // 도장을 확인할 문제의 사진은 확인할 때까지 남긴다
+    const proof = proofTimes();  // 요즘 도장을 찍은 문제와 함께 볼 문제의 사진은 7일이 지나도 남긴다
     for (const k of await Store.keys()) if (String(k).startsWith('done/') && !proof.has(+k.slice(5)) && Date.now() - k.slice(5) > KEEP_DAYS * 864e5) await Store.del(k);
   } catch (e) { console.error('shots', e); }
 }
@@ -1089,6 +1086,7 @@ async function fixMark(id, how) {
   else if (mine && !isAid(t.at(-1))) t[t.length - 1] = { ...t[t.length - 1], r: how, miss: '', ask: false, checked: true, ...(how === 'O' && t[t.length - 1].ask ? { read: '' } : {}) };
   else t.push({ r: how, read: '', at: Date.now(), checked: true });
   S.log[id] = t;
+  if (currentSet()) flag(currentSet(), true);
   view.fresh = {};
   await save('log', 'hints', 'spent'); render();
 }
@@ -1162,7 +1160,6 @@ document.addEventListener('click', async e => {
   if (d.qjump) return document.querySelector(`[data-quiz="${CSS.escape(d.qjump)}"]`)?.scrollIntoView({ block: 'start' });
   if (d.fix === 'show') { const x = view.parent && allItems(currentSet()).find(y => y.id === d.id); return x && tell(`${x.name} 정답: ${x.a}`); }
   if (d.fix) return view.busy || fixMark(d.id, d.fix);
-  if (d.stamp) return stamp(d.id, d.part, d.stamp);
   if (d.unstamp) return unstamp(d.unstamp);
   if (d.hint) return giveHint(d.hint);
   if (d.video) return watchVideo(d.video);
@@ -1255,6 +1252,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && vi
   try {
     for (const k of Object.keys(S)) { const v = await Store.get(k); if (v !== undefined) S[k] = v; }
     S.books = S.books.filter(validBook);
+    if (pressOld(S.log)) await save('log');
     if (!Object.keys(S.courses).length) {
       const [course, round, begin] = await Promise.all(['course', 'round', 'begin'].map(Store.get));
       if (course) { S.courses = fromOld({ course, round, begin }).courses; await save('courses'); }
