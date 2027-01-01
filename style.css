@@ -59,7 +59,9 @@ a.sub{display:flex;align-items:center;justify-content:center;min-height:48px;bor
 .ink{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;mix-blend-mode:multiply}
 .writing{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .writing .ink{pointer-events:auto;touch-action:none;cursor:crosshair}.writing.penonly .ink{touch-action:pan-x pan-y pinch-zoom}
-.inkbar{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:6px;width:fit-content;max-width:100%;margin:0 auto 10px;padding:6px;border-radius:16px;background:var(--deep)}
+.tools{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:6px;justify-content:center;align-items:center;margin:0 0 10px;pointer-events:none}.tools>*{pointer-events:auto}
+.see{background:var(--sun);color:var(--ink);font-weight:700;padding:6px 18px;min-height:60px;border-radius:16px;box-shadow:0 0 0 2px var(--deep)}
+.inkbar{display:flex;flex-wrap:wrap;gap:6px;width:fit-content;max-width:100%;padding:6px;border-radius:16px;background:var(--deep)}
 .inkbar button{background:none;color:#fff;font-weight:700;padding:6px 16px}.inkbar button[aria-pressed=true]{background:var(--sun);color:var(--ink)}
 .inkbar button:first-child{background:#fff;color:var(--deep)}.inkbar button:disabled{opacity:.45}
 .paper svg{pointer-events:none;position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--red);stroke-width:7;stroke-linecap:round;stroke-linejoin:round}
@@ -94,6 +96,13 @@ aside li>p,.fix,.hint{width:100%}aside li p{font-size:15px;color:var(--soft);whi
 a.ask{display:inline-flex;align-items:center;border-radius:12px;text-decoration:none}.ask{min-height:44px;margin-left:auto;padding:4px 16px;background:#fff;box-shadow:inset 0 0 0 2px #a9c8e6;color:var(--deep);font-size:15px;font-weight:700}.hint{background:#fff3c4;border-radius:12px;padding:12px 14px}aside .hint p{color:var(--ink);font-size:17px}.hint small{display:block;margin-top:8px;font-size:15px;color:var(--soft)}
 .fix{display:flex;flex-wrap:wrap;gap:6px}.fix button{min-height:44px;padding:4px 12px;background:var(--sky);font-size:15px}.fix small{width:100%;font-size:15px}
 
+/* 개념 보기. 가로로 들면 문제지 옆에, 세로로 들면 화면 아래쪽에 편다 */
+.both{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.both aside{display:none}
+.concept{display:flex;flex-direction:column;min-height:0;background:var(--sky);border-left:4px solid var(--deep)}
+.tabs{flex:none;display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;padding-top:calc(10px + env(safe-area-inset-top))}
+.tabs button{background:#fff;color:var(--deep);font-weight:700;padding:6px 14px}.tabs button[aria-pressed=true]{background:var(--deep);color:#fff}.tabs .shut{margin-left:auto;background:none;text-decoration:underline;text-underline-offset:4px}
+.sheet{flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}.sheet figure{position:relative;max-width:900px;margin:0 auto;background:#fff}.sheet img{display:block;width:100%;height:auto}
+
 /* 문제집을 나란히 할 때 */
 .picks{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:16px}.picks>div{background:#fff;color:var(--ink);border-radius:18px;padding:20px;display:grid;gap:12px;align-content:space-between}
 .home .picks h2{font-size:26px;margin:0}.picks h2 small{font-size:16px;color:var(--red)}.hero .picks p{font-size:18px;margin:0}
@@ -122,6 +131,8 @@ dialog input[type=password]{flex:none;font-size:24px;letter-spacing:.4em}
   .work{height:auto;display:flex;flex-direction:column}
   aside{order:-1;overflow:visible}.paper{overflow:visible}
   aside ol{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));column-gap:20px}
+  .both{padding-bottom:46vh;padding-bottom:46dvh}.both aside{display:block}.both .up{bottom:calc(46vh + 12px);bottom:calc(46dvh + 12px)}
+  .concept{position:fixed;left:0;right:0;bottom:0;z-index:3;height:46vh;height:46dvh;border-left:0;border-top:4px solid var(--deep)}.tabs{padding-top:10px}.sheet{padding-bottom:env(safe-area-inset-bottom)}
   .more{display:block;width:100%;margin-top:14px}.rest{display:none}.rest.open{display:block}
   .up{display:block;position:sticky;bottom:calc(16px + env(safe-area-inset-bottom));margin:0 0 0 auto}
 }

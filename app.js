@@ -38,7 +38,7 @@ const Store = (() => {
 // quiz: 일요일 오답시험, old: 종이로 푼 지난 기록(둘 다 quiz.js)
 // days: 날짜별로 한 일, wait: 채점을 못 해 사진을 맡겨 둔 분량, note: 엄마의 한마디, phone: 엄마 번호, dad: 아빠 번호, backup: 마지막 백업 때
 const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, days: {}, wait: {}, note: '', phone: '', dad: '', backup: 0, key: '', pin: '', courses: {}, spent: {}, quiz: { start: '', list: [] }, old: { marks: {}, seen: {} } };
-let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], list: false, error: null, park: false, folds: {}, day: null, album: [], proof: [] };
+let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], list: false, error: null, park: false, concept: null, folds: {}, day: null, album: [], proof: [] };
 
 const save = (...ks) => { if (ks.includes('log') || ks.includes('quiz')) Sync.soon(); return Promise.all(ks.map(k => Store.set(k, S[k]))); };
 const niceDate = at => { const d = new Date(at); return `${d.getMonth() + 1}월 ${d.getDate()}일`; };
@@ -361,6 +361,42 @@ function pageView(set, id) {
     <svg viewBox="0 0 ${+pg.w} ${+pg.h}" aria-hidden="true">${ps.map(p => marksOf(p, +pg.w)).join('')}</svg></figure>`;
 }
 
+/* ---------- 개념 보기 ----------
+   문제를 풀면서 같은 단원의 개념 쪽을 언제든 나란히 펼쳐 본다. 분량에 개념 쪽이 없어도 단원의 것을 모두 보여 준다. 표시해 둔 필기도 보이지만 여기서는 쓰지 않는다.
+   view.concept: { open, id: 보고 있는 쪽, picked: 아이가 고른 쪽인지 } */
+function conceptsOf(set) {
+  const used = [...new Set(set.pages.map(id => pageAt(set.book, id).book))];
+  const books = [...new Set(used.flatMap(b => [pairOf(b, '실전책', '개념책'), b]))].filter(Boolean);
+  return books.flatMap(b => [...new Set(pagesOf(b).flatMap(id => readsOf(b, id)))].map(id => ({ key: bookKey(b) + '/' + id, b, id, name: (b.title.startsWith('실전책') ? '실전책 ' : '') + label(b, id) })));
+}
+// 지금 보고 있는 문제 쪽의 바로 앞 개념
+function nearConcept(set, page) {
+  const all = conceptsOf(set), at = page && pageAt(set.book, page);
+  if (!at) return all[0];
+  const own = pagesOf(at.book), i = own.indexOf(at.id), ids = (i < 0 ? [at.id] : own.slice(0, i + 1).flatMap(id => readsOf(at.book, id)));
+  return all.findLast(c => c.b === at.book && ids.includes(c.id)) || all[0];
+}
+const conceptNow = set => view.concept?.open ? conceptsOf(set).find(c => c.key === view.concept.id) : null;
+function conceptView(set, now) {
+  const pg = now.b.pages[now.id];
+  return `<section class="concept" aria-label="개념 보기"><div class="tabs">${conceptsOf(set).map(c => `<button data-concept="${esc(c.key)}" aria-pressed="${c.key === now.key}">${esc(c.name)}</button>`).join('')}<button class="shut" data-act="concept">닫기</button></div>
+    <div class="sheet" tabindex="0"><figure><img src="${esc(pg.img)}" width="${+pg.w}" height="${+pg.h}" alt="${esc(now.name)}">${Ink.canvas(`ink-${bookKey(now.b)}-${now.id}`, pg.w, pg.h)}</figure></div></section>`;
+}
+// 화면 위쪽에 걸친 문제지 쪽
+const LINE = 80;
+const topFigure = () => [...document.querySelectorAll('.paper figure')].find(f => f.getBoundingClientRect().bottom > LINE);
+function toggleConcept() {
+  const set = currentSet(), fig = topFigure(), page = fig?.dataset.page, r = fig?.getBoundingClientRect();
+  if (!set) return;
+  const c = view.concept;
+  view.concept = c?.open ? { ...c, open: false } : { open: true, id: c?.picked ? c.id : nearConcept(set, page)?.key, picked: !!c?.picked };
+  render();
+  // 문제지의 너비가 달라져도 보던 자리를 지킨다
+  const f = page && document.querySelector(`.paper [data-page="${CSS.escape(page)}"]`), n = f?.getBoundingClientRect(), paper = $('.paper');
+  if (n && r.top < LINE) { const by = n.top + (LINE - r.top) / r.height * n.height - LINE; (getComputedStyle(paper).overflowY === 'auto' ? paper : window).scrollBy(0, by); }
+  $('[data-act="concept"]')?.focus({ preventScroll: true });
+}
+
 /* ---------- 푸는 화면 ---------- */
 function rowView(set, x) {
   const t = tries(x), last = t.filter(y => !isAid(y)).at(-1), note = view.notes[x.id], h = S.hints[x.id];
@@ -516,13 +552,14 @@ function setScreen(set) {
     : `${view.error ? `<p class="err" role="alert">${esc(view.error)}</p>` : ''}${left && view.shots.length ? shotsView() : left ? `
         <button class="main" data-act="shoot">연습장 찍기</button>
         <button class="sub" data-act="pick">찍어 둔 사진 올리기</button>` : ''}`;
-  return `<div class="work" data-set="${esc(set.id)}">
-    <div class="paper">${Ink.bar()}${set.pages.map(id => pageView(set, id)).join('')}<button class="sub up" data-act="top">맨 위로</button></div>
+  const concept = conceptNow(set);
+  return `<div class="work${concept ? ' both' : ''}" data-set="${esc(set.id)}">
+    <div class="paper"><div class="tools">${Ink.bar()}${conceptsOf(set).length ? `<button class="see" data-act="concept" aria-expanded="${!!concept}">${concept ? '개념 닫기' : '개념 보기'}</button>` : ''}</div>${set.pages.map(id => pageView(set, id)).join('')}<button class="sub up" data-act="top">맨 위로</button></div>
     <aside>
       <header><button class="back" data-act="home">처음으로</button><span>${esc(set.range)}</span></header>
       <div class="todo">${guide(set)}${actions}</div>
       ${listView(set)}
-    </aside></div>`;
+    </aside>${concept ? conceptView(set, concept) : ''}</div>`;
 }
 
 /* ---------- 처음 화면 ---------- */
@@ -782,19 +819,19 @@ function toggleCut(b, id) {
 function render() {
   Ink.finish();
   const set = view.name === 'set' && currentSet(), quiz = view.name === 'quiz' && quizOf(view.set);
-  const old = ['.paper', 'aside'].map(s => $(s)?.scrollTop || 0), same = $('.work')?.dataset.set === view.set;
+  const old = ['.paper', 'aside', '.sheet'].map(s => $(s)?.scrollTop || 0), same = $('.work')?.dataset.set === view.set;
   $('#app').innerHTML = set ? setScreen(set) : quiz ? quizScreen(quiz) : homeScreen();
   document.body.className = set || quiz ? 'on-work' : 'on-home';
   if (quiz) mountCrops();
   if (!set && !quiz) return;
-  if (same) ['.paper', 'aside'].forEach((s, i) => { $(s).scrollTop = old[i]; });
+  if (same) ['.paper', 'aside', '.sheet'].forEach((s, i) => { if ($(s)) $(s).scrollTop = old[i]; });
   if (set) Ink.mount();
 }
 
 function go(name, set = null) {
   dropShots();
   Ink.reset();
-  Object.assign(view, { name, set, fresh: {}, notes: {}, list: false, error: null, park: false });
+  Object.assign(view, { name, set, fresh: {}, notes: {}, list: false, error: null, park: false, concept: null });
   render();
   scrollTo(0, 0);
   if (view.parent && !set) { loadAlbum(); loadProof(); }
@@ -1165,6 +1202,7 @@ document.addEventListener('click', async e => {
   if (d.video) return watchVideo(d.video);
   if (d.seen) return markSeen(d.seen);
   if (d.jump) return jump(d.jump);
+  if (d.concept) { view.concept = { open: true, id: d.concept, picked: true }; render(); $('.sheet').scrollTop = 0; return; }
   if (d.ask) return askCheck(d.ask);
   if (d.drop) { dropShots(+d.drop); render(); return savePhotos(); }
   if (d.cut) return toggleCut(S.books[d.book], d.cut);
@@ -1182,6 +1220,7 @@ document.addEventListener('click', async e => {
     case 'again': startAgain(); break;
     case 'round': nextRound(d.flow); break;
     case 'read': doneReading(); break;
+    case 'concept': toggleConcept(); break;
     case 'book': $('#book').click(); break;
     case 'parent': enterParent(); break;
     case 'leave': view.parent = false; render(); break;

@@ -45,6 +45,7 @@ const Ink = (() => {
       if (cur?.c === c && cur.s?.t === t) trace(g, cur.s);
     }
   }
+  const redraw = key => canvases().filter(c => c.dataset.key === key).forEach(draw);
   const later = c => { frame ||= requestAnimationFrame(() => { frame = 0; draw(c); }); };
 
   // 화면을 새로 그린 뒤 저장된 필기를 다시 올린다.
@@ -113,14 +114,14 @@ const Ink = (() => {
   }
   function finish() {
     if (!cur) return;
-    const { c, key, before, s } = cur;
+    const { key, before, s } = cur;
     cur = null;
     const list = s ? [...before, s] : pages.get(key);
     if (list === before) return;
     put(key, list);
     undo.push([key, before]);
     if (undo.length > 100) undo.shift();
-    later(c);
+    redraw(key);
     refresh();
   }
   const end = e => { if (cur && e.pointerId === cur.id) finish(); };
@@ -130,7 +131,7 @@ const Ink = (() => {
     if (name === 'toggle') on = !on;
     else if (name === 'undo') {
       const last = undo.pop();
-      if (last) { put(...last); const c = canvases().find(x => x.dataset.key === last[0]); if (c) draw(c); }
+      if (last) { put(...last); redraw(last[0]); }
     } else tool = name;
     refresh();
     document.querySelector(`[data-ink="${name}"]`)?.focus({ preventScroll: true });
