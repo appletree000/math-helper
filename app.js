@@ -35,9 +35,10 @@ const Store = (() => {
 
 // courses: 문제집마다의 배분표 { name, units: 단원별 하루 분량, round: 몇 차인지, begin: 앱으로 시작한 날(그 앞은 종이로 끝낸 날), first: 힌트를 세기 시작한 단원(1차 1단원이 0), help: 하루마다 생기는 힌트와 영상 { hint, video, rounds: 몇 차까지 } }, spent: 배분표마다 쓴 힌트 수(영상은 '배분표/video')
 // books: 문제집들, log: 항목별 시도(지난 회차 포함), past: 지난 회차까지의 시도 수, read: 읽은 개념 쪽, plan: 부모님이 정한 분량(문제집별), hints: 준 힌트(항목별)
+// tips: 풀기 전 알림 { set, kind, day: 마지막으로 보인 분량, 종류, 날, ok: 접었는지, seen: 종류마다 마지막으로 보인 날 }
 // quiz: 일요일 오답시험, old: 종이로 푼 지난 기록(둘 다 quiz.js)
 // days: 날짜별로 한 일, wait: 채점을 못 해 사진을 맡겨 둔 분량, note: 엄마의 한마디, phone: 엄마 번호, dad: 아빠 번호, backup: 마지막 백업 때
-const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, days: {}, wait: {}, note: '', phone: '', dad: '', backup: 0, key: '', pin: '', courses: {}, spent: {}, quiz: { start: '', list: [] }, old: { marks: {}, seen: {} } };
+const S = { books: [], log: {}, past: {}, read: {}, plan: {}, hints: {}, days: {}, wait: {}, note: '', phone: '', dad: '', backup: 0, key: '', pin: '', courses: {}, spent: {}, quiz: { start: '', list: [] }, old: { marks: {}, seen: {} }, tips: {} };
 let view = { name: 'home', set: null, parent: false, fresh: {}, notes: {}, busy: '', shots: [], list: false, error: null, park: false, concept: null, folds: {}, day: null, album: [], proof: [] };
 
 const save = (...ks) => { if (ks.includes('log') || ks.includes('quiz')) Sync.soon(); return Promise.all(ks.map(k => Store.set(k, S[k]))); };
@@ -489,6 +490,28 @@ function praise(set) {
   return `<div class="praise">${fixed ? box(fixed, '고쳐서 맞힌 문제', true) : ''}${once ? box(once, '한 번에 맞힌 문제', !fixed) : ''}</div>${fixed ? '<p>틀린 문제를 포기하지 않고 다시 풀었어요. 정말 잘했어요!</p>' : once === total ? '<p>한 문제도 틀리지 않았어요. 차근차근 잘 풀었어요!</p>' : ''}`;
 }
 
+/* ---------- 풀기 전 알림 ----------
+   분량을 처음 열 때 도움이 될 말을 하나만 보인다(tips.js). 매번 나오지 않게 날을 띄운다. */
+const TIP_GAP = 2;   // 알림을 보인 뒤 이만큼 지나야 다음 알림이 나온다(2면 하루 걸러)
+const TIP_SAME = 5;  // 같은 알림은 이만큼 지나야 다시 나온다
+const daysFrom = k => k ? Math.round((new Date(dayKey() + 'T12:00') - new Date(k + 'T12:00')) / 864e5) : Infinity;
+const tipItems = (set, kind) => set.problems.filter(p => Tips.KINDS[kind].ids.has(p.id)).map(p => allItems(set).find(x => x.p === p));
+const tipOf = set => !view.parent && !set.before && !begun(set) && !toRead(set).length && S.tips.set === set.id && daysFrom(S.tips.day) < TIP_SAME && Tips.KINDS[S.tips.kind] ? S.tips.kind : '';
+function pickTip(set) {
+  if (!set || view.parent || set.before || begun(set) || toRead(set).length || tipOf(set) || daysFrom(S.tips.day) < TIP_GAP) return;
+  const seen = S.tips.seen || {}, kind = Object.keys(Tips.KINDS).filter(k => daysFrom(seen[k]) >= TIP_SAME && tipItems(set, k).length).sort((a, b) => (seen[a] || '').localeCompare(seen[b] || ''))[0];
+  if (!kind) return;
+  S.tips = { set: set.id, kind, day: dayKey(), ok: false, seen: { ...seen, [kind]: dayKey() } };
+  save('tips').catch(e => console.error('tips', e));
+}
+function tipView(set) {
+  const kind = tipOf(set);
+  if (!kind) return '';
+  if (S.tips.ok) return '<button class="link tipopen" data-act="tip">풀기 전 알림 다시 보기</button>';
+  const { title, say } = Tips.KINDS[kind], xs = tipItems(set, kind);
+  return `<div class="tip"><b>풀기 전에 잠깐! ${title}</b>${say.map(s => `<p>${s}</p>`).join('')}<div><span>이런 문제:</span>${xs.slice(0, 3).map(x => `<button data-jump="${esc(x.id)}">${esc(x.p.name)}</button>`).join('')}${xs.length > 3 ? `<span>외 ${xs.length - 3}개</span>` : ''}</div><button class="sub" data-act="tip">알겠어요</button></div>`;
+}
+
 function guide(set) {
   const left = toGrade(set), asked = askedItems(set).length, again = left.filter(x => tries(x).length), first = left.filter(x => !tries(x).length);
   const names = xs => xs.map(x => esc(x.name)).join(', '), num = set.twice ? '<strong>쪽수와 문제 번호</strong>' : '문제 번호';
@@ -500,7 +523,7 @@ function guide(set) {
   }
   const books = toRead(set);
   if (books.length) return `<h2>먼저 개념을 읽어요</h2><p>${esc(books.map(id => labelAt(set.book, id)).join(', '))}을 천천히 읽어요. 중요한 곳은 필기하기를 눌러 표시해도 돼요.</p><button class="main" data-act="read">다 읽었어요</button>`;
-  if (!begun(set)) return `<h2>연습장에 ${set.problems.length}문제를 풀어요</h2><p>${esc(set.range)}이에요. ${num}를 꼭 쓰고, (1), (2)가 있으면 그것도 써요. 다 풀면 글씨가 잘 보이게 사진을 찍어요.</p>${hasHints(set) ? `<p>맨 끝의 응용 문제는 <strong>${esc(testName(set.tests).replace('응용 ', ''))}만</strong> 풀어요. 응용 문제를 두 번 틀리면 힌트를 쓸 수 있어요. 지금 힌트는 ${hintsLeft(set, unitsIn(set))}개예요.</p>` : set.tests.some(isTail) ? `<p>맨 끝의 HIGH LEVEL은 <strong>${esc(testName(set.tests).replace('HIGH LEVEL ', ''))}만</strong> 풀어요.</p>` : set.tests.length ? `<p>맨 끝의 서술형은 <strong>${esc(testName(set.tests).replace('서술형 ', ''))}만</strong> 풀어요. 번호 앞에 '서술형'이라고 쓰고, 풀이 과정도 써요.</p>` : ''}${helpOf(set.flow) ? `<p>두 번 틀린 문제에는 힌트를 쓸 수 있어요. LEVEL UP과 HIGH LEVEL은 풀이 영상도 볼 수 있어요. 지금 힌트는 ${hintsLeft(set)}개, 영상은 ${hintsLeft(set, 0, 'video')}개예요.</p>` : ''}`;
+  if (!begun(set)) return `${tipView(set)}<h2>연습장에 ${set.problems.length}문제를 풀어요</h2><p>${esc(set.range)}이에요. ${num}를 꼭 쓰고, (1), (2)가 있으면 그것도 써요. 다 풀면 글씨가 잘 보이게 사진을 찍어요.</p>${hasHints(set) ? `<p>맨 끝의 응용 문제는 <strong>${esc(testName(set.tests).replace('응용 ', ''))}만</strong> 풀어요. 응용 문제를 두 번 틀리면 힌트를 쓸 수 있어요. 지금 힌트는 ${hintsLeft(set, unitsIn(set))}개예요.</p>` : set.tests.some(isTail) ? `<p>맨 끝의 HIGH LEVEL은 <strong>${esc(testName(set.tests).replace('HIGH LEVEL ', ''))}만</strong> 풀어요.</p>` : set.tests.length ? `<p>맨 끝의 서술형은 <strong>${esc(testName(set.tests).replace('서술형 ', ''))}만</strong> 풀어요. 번호 앞에 '서술형'이라고 쓰고, 풀이 과정도 써요.</p>` : ''}${helpOf(set.flow) ? `<p>두 번 틀린 문제에는 힌트를 쓸 수 있어요. LEVEL UP과 HIGH LEVEL은 풀이 영상도 볼 수 있어요. 지금 힌트는 ${hintsLeft(set)}개, 영상은 ${hintsLeft(set, 0, 'video')}개예요.</p>` : ''}`;
   if (!again.length) return `<h2>다시 찍을 문제</h2><p class="names">${names(first)}</p><p>아직 채점되지 않았어요.</p>`;
   const wants = left.filter(x => wantsHint(set, x)), films = left.filter(x => canVideo(set, x)), hintable = wants.filter(x => canHint(set, x)), fixedNow = allItems(set).filter(x => view.fresh[x.id] && isRight(x) && wrongs(x).length).length;
   return `${fixedNow ? `<p class="cheer">${fixedNow}개를 고쳐서 맞혔어요!</p>` : ''}<h2>다시 풀 문제 ${again.length}개</h2><p>아래에서 번호를 누르면 그 문제가 나와요. 연습장 새 자리에 ${num}를 쓰고 풀어요. 다시 푼 곳만 찍으면 돼요.</p>
@@ -832,6 +855,7 @@ function go(name, set = null) {
   dropShots();
   Ink.reset();
   Object.assign(view, { name, set, fresh: {}, notes: {}, list: false, error: null, park: false, concept: null });
+  if (name === 'set') pickTip(currentSet());
   render();
   scrollTo(0, 0);
   if (view.parent && !set) { loadAlbum(); loadProof(); }
@@ -1156,7 +1180,7 @@ async function doneReading() {
   const set = currentSet();
   if (!set) return;
   for (const id of set.reads) S.read[readKey(set, id)] = Date.now();
-  await save('read'); track(set); render();
+  await save('read'); track(set); pickTip(set); render();
   const first = set.pages.find(id => !set.reads.includes(id));
   document.querySelector(`[data-page="${CSS.escape(first)}"]`)?.scrollIntoView();
 }
@@ -1221,6 +1245,7 @@ document.addEventListener('click', async e => {
     case 'round': nextRound(d.flow); break;
     case 'read': doneReading(); break;
     case 'concept': toggleConcept(); break;
+    case 'tip': S.tips.ok = !S.tips.ok; save('tips'); render(); break;
     case 'book': $('#book').click(); break;
     case 'parent': enterParent(); break;
     case 'leave': view.parent = false; render(); break;

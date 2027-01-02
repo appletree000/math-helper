@@ -1,6 +1,6 @@
 // 인터넷이 되면 새 파일을, 안 되면 저장해 둔 파일을 쓴다.
-const CACHE = 'math-helper-22';
-const FILES = ['./', 'index.html', 'style.css', 'frames.js', 'grade.js', 'ink.js', 'numbers.js', 'quiz.js', 'sync.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'math-helper-23';
+const FILES = ['./', 'index.html', 'style.css', 'frames.js', 'grade.js', 'ink.js', 'numbers.js', 'quiz.js', 'sync.js', 'tips.js', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(
